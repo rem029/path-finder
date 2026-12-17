@@ -1,6 +1,6 @@
 # 03 · Multiple buildings (everything is a block)
 
-Status: Planned (rewritten 2026-12-17 around a block tree; waiting for answers to the open questions)
+Status: In progress. Step 1 (tree model + converter) built and checked 2026-12-17; step 2 (editor and scene on the tree) next.
 
 ## Goal
 
@@ -125,7 +125,43 @@ Each step ships on its own and keeps every demo working.
 6. **Visitor page and demo.** Building-aware floor picker and search; demo "Riverside Campus" (two towers
    and a small mall, a garden path and a skybridge, all made up). `result.md`.
 
-## Open questions
+## Decisions (answered 2026-12-17)
+
+1. **One kind per block.** A block is a walkway *or* a shop, with that kind's fields.
+2. **Fixed nesting.** Layout → building → floor → blocks; groups anywhere below a floor (groups may hold
+   groups); a floor may also sit on the layout (the site).
+3. **Walls: blocks and a switch.** Wall blocks can be drawn, and a "Walls" switch on a room or floor puts
+   walls along its outline, with a gap for the door.
+4. **Keep cells** for snapping and routes, with a cell size per map.
+5. Outdoor vs indoor walking and covered paths: later, not in this plan.
+6. One theme per map.
+
+## Step 1 in detail: tree model + converter
+
+Nothing changes for the editor, the scene or visitors yet: they keep working on `MapData`. Storage moves
+to the tree, and the converter is proved lossless.
+
+- `src/core/tree.ts` (new): `BlockKind`, `TreeBlock`, `MapDoc`, `NESTING` rules, `upgradeMap(MapData)
+  → MapDoc`, `flattenDoc(MapDoc) → MapData`, `checkTree(doc) → string[]` (problems: unknown parent,
+  cycle, a kind under a parent it may not sit in).
+- `TreeBlock` = today's `Block` without `floorId`, `type`, `groupId`, plus `parentId`, `kind` and the
+  container fields: floor (`level`, `visible`, `onDemand`, `surface`, `floorShape`, `walkwayMinGap`),
+  group (`hidden`), building (`elevation`). Positions are in the parent's cells.
+- `upgradeMap`: one building `building-1` at 0,0 holding every floor (in order). Each floor → floor block
+  at 0,0, size gridW × gridH, height = `settings.floorHeight`, its smooth outline kept as `floorShape`
+  (holes and free rotation don't fit a block shape; simplified in a later step). Each plan 01 group → a
+  group block on its floor, placed at its members' bounding box; members move into it with relative
+  positions. `settings.groups` is dropped from the doc. Order: building, floors, groups, then the other
+  blocks in their original order.
+- `flattenDoc`: the reverse, adding parent offsets down to the floor. `flattenDoc(upgradeMap(m))` gives
+  back `m` exactly (the check script proves it on every demo map and every saved map).
+- Storage: new `maps.doc` column (add-only). `saveMap` writes `upgradeMap(map)` to it and stops writing
+  `floors`/`blocks` rows; `getMap` reads the doc when set (then `flattenDoc`), else the old rows. The old
+  rows stay as they are. Published snapshots stay `MapData` for now.
+- `scripts/checkTree.ts` (`npm run check:tree`): for every demo map, round trip, deep-compare, compare
+  routes between every pair of places (both `avoidStairs` values), and run `checkTree`.
+
+## Open questions (answered above)
 
 1. **Kinds or stackable modifiers?** Suggest one kind per block (a block is a walkway *or* a shop) with
    its own fields. Stackable modifiers (a shop that is also walkable) are more flexible but harder to

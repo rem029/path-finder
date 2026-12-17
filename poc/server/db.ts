@@ -6,6 +6,8 @@ import type { Block, Floor, MapData, MapSummary, PublishInfo } from '../src/core
 import { DEFAULT_SETTINGS } from '../src/core/types.ts';
 import { demoMaps } from './seed.ts';
 import { SLUG_RE, slugify } from '../src/core/slug.ts';
+import { flattenDoc, upgradeMap } from '../src/core/tree.ts';
+import type { MapDoc } from '../src/core/tree.ts';
 
 const DB_PATH = resolve(process.env.DB_PATH ?? 'data/map.db');
 mkdirSync(dirname(DB_PATH), { recursive: true });
@@ -95,6 +97,10 @@ if (!(db.prepare('PRAGMA table_info(floors)').all() as { name: string }[]).some(
 if (!(db.prepare('PRAGMA table_info(blocks)').all() as { name: string }[]).some((c) => c.name === 'category_id')) {
   db.exec('ALTER TABLE blocks ADD COLUMN category_id TEXT');
 }
+// Migration: the whole map as one block tree (plan 03). Maps saved before keep their floors/blocks rows.
+if (!(db.prepare('PRAGMA table_info(maps)').all() as { name: string }[]).some((c) => c.name === 'doc')) {
+  db.exec('ALTER TABLE maps ADD COLUMN doc TEXT');
+}
 
 function tx<T>(fn: () => T): T {
   db.exec('BEGIN');
@@ -115,10 +121,21 @@ export function listMaps(): MapSummary[] {
 }
 
 export function getMap(id: string): MapData | null {
-  const m = db.prepare('SELECT id, name, settings, updated_at FROM maps WHERE id = ?').get(id) as
-    | { id: string; name: string; settings: string; updated_at: string }
+  const m = db.prepare('SELECT id, name, settings, doc, updated_at FROM maps WHERE id = ?').get(id) as
+    | { id: string; name: string; settings: string; doc: string | null; updated_at: string }
     | undefined;
   if (!m) return null;
+  if (m.doc) {
+    const flat = flattenDoc(JSON.parse(m.doc) as MapDoc);
+    return {
+      id: m.id,
+      name: m.name,
+      settings: { ...DEFAULT_SETTINGS, ...flat.settings },
+      floors: flat.floors.map(storedFloor),
+      blocks: flat.blocks.map(storedBlock),
+      updatedAt: m.updated_at,
+    };
+  }
   const floors = db
     .prepare('SELECT * FROM floors WHERE map_id = ? ORDER BY sort')
     .all(id)
@@ -153,6 +170,32 @@ export function getMap(id: string): MapData | null {
   };
 }
 
+/** A floor shaped exactly as the floors table gives it back, so the client sees the same either way. */
+function storedFloor(f: Floor): Floor {
+  return {
+    id: f.id, name: f.name, level: f.level, gridW: f.gridW, gridH: f.gridH, visible: !!f.visible, onDemand: !!f.onDemand,
+    surface: f.surface === 'blocks' ? 'blocks' : 'grid', shape: f.shape ? f.shape : null,
+    ...(f.walkwayMinGap ? { walkwayMinGap: f.walkwayMinGap } : {}),
+  };
+}
+
+/** A block shaped exactly as the blocks table gives it back (defaults filled in, form fields only when set). */
+function storedBlock(b: Block): Block {
+  const form = formJson(b);
+  return {
+    id: b.id, floorId: b.floorId, type: b.type, x: b.x, y: b.y, w: b.w, h: b.h,
+    height: b.height, color: b.color, label: b.label, linkId: b.linkId ?? null, direction: b.direction,
+    slug: b.slug ?? null,
+    categoryId: b.categoryId ?? null,
+    brand: b.brand ?? '',
+    description: b.description ?? '',
+    imageId: b.imageId ?? null,
+    logo: b.logo ?? null,
+    photos: b.photos?.length ? b.photos : [],
+    ...(form ? JSON.parse(form) : {}),
+  };
+}
+
 /** Block outline settings, stored only when they differ from a plain trimmed rectangle. */
 function formJson(b: Block) {
   const f: Partial<Block> = {};
@@ -170,30 +213,17 @@ function formJson(b: Block) {
   return Object.keys(f).length ? JSON.stringify(f) : null;
 }
 
-/** Replaces the whole map (floors and blocks) in one transaction. */
+/**
+ * Replaces the whole map in one transaction: the block tree goes into maps.doc. Old floors/blocks
+ * rows are left as they are (only read for maps without a doc).
+ */
 export function saveMap(map: MapData): MapData {
   tx(() => {
     db.prepare(
-      `INSERT INTO maps (id, name, settings) VALUES (?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET name = excluded.name, settings = excluded.settings,
+      `INSERT INTO maps (id, name, settings, doc) VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, settings = excluded.settings, doc = excluded.doc,
        updated_at = datetime('now')`,
-    ).run(map.id, map.name, JSON.stringify(map.settings));
-    db.prepare('DELETE FROM floors WHERE map_id = ?').run(map.id);
-    const insFloor = db.prepare(
-      'INSERT INTO floors (id, map_id, name, level, grid_w, grid_h, visible, sort, on_demand, surface, shape, walkway_min_gap) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-    );
-    map.floors.forEach((f, i) =>
-      insFloor.run(f.id, map.id, f.name, f.level, f.gridW, f.gridH, f.visible ? 1 : 0, i, f.onDemand ? 1 : 0, f.surface === 'blocks' ? 'blocks' : 'grid', f.shape ? JSON.stringify(f.shape) : null, f.walkwayMinGap ?? 0),
-    );
-    const insBlock = db.prepare(
-      `INSERT INTO blocks (id, floor_id, type, x, y, w, h, height, color, label, link_id, direction, sort, slug, category_id, brand, description, image_id, logo, photos, form)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    );
-    map.blocks.forEach((b, i) =>
-      insBlock.run(b.id, b.floorId, b.type, b.x, b.y, b.w, b.h, b.height, b.color, b.label,
-        b.linkId, b.direction, i, b.slug ?? null, b.categoryId ?? null, b.brand ?? '', b.description ?? '', b.imageId ?? null,
-        b.logo ?? null, b.photos?.length ? JSON.stringify(b.photos) : null, formJson(b)),
-    );
+    ).run(map.id, map.name, JSON.stringify(map.settings), JSON.stringify(upgradeMap(map)));
   });
   return getMap(map.id)!;
 }
