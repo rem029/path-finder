@@ -1,6 +1,6 @@
 # 03 · Multiple buildings (everything is a block)
 
-Status: In progress. Steps 1–3 (tree model + converter; nested groups, hierarchy as a tree, Base section; buildings and floor heights) built and checked 2026-12-17; step 4 (walls and elevators) built and checked 2026-12-18; step 5 (doorways across grids) built and checked 2026-12-18; step 6 (visitor page and demo) next.
+Status: Done (2026-12-18). Steps 1–3 built 2026-12-17; steps 4–6 (walls and elevators; doorways across grids; visitor page and demo) built 2026-12-18. See [result.md](result.md).
 
 ## Goal
 
@@ -314,6 +314,29 @@ building), and a world heuristic so routes find their way between buildings.
   - "Link to existing…" works as for stairs.
 - **Not in this step:** building names in the visitor floor picker and search (step 6); outdoor or covered
   paths (decision 5).
+
+## Step 6 in detail: visitor page and demo
+
+- **Floor order:** `store.floorsInOrder()` lists the site's floors first, then each building in map
+  order, with each building's floors by level. Maps without buildings keep `sortedFloors()`. The
+  visitor floor row, the room lists, the start picker and "group by floor" all use it.
+- **Floor names:** every visitor surface shows `store.floorTitle()` ("Tower A · 3F", "Site"):
+  - floor row
+  - section titles
+  - place rows ("Café Nomad" over "Mall · 2F")
+  - the start line
+  - the floor tags in the scene
+
+  Search matches it too, so "mall" finds every place in the Mall.
+- **Nearest entrance:** the guessed start is the entrance closest in site distance plus height
+  (`toSite`, `floorElevation`), instead of the floor index.
+- **No route yet:** visitors see the ground level of the whole place: the site's floors and each
+  building's lowest everyday floor.
+- **Demo "Riverside Campus"** (`server/riversideSeed.ts`, published as `/v/demo-riverside-campus`):
+  - Two office towers and a small mall on a site with a riverside garden path.
+  - A skybridge joins the towers on 1F.
+  - It uses entrances (doorways), walls, lifts and stairs, categories and short descriptions.
+  - All the names are made up.
 
 ## Open questions (answered above)
 

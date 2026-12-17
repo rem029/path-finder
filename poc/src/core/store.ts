@@ -160,6 +160,13 @@ class Store extends Emitter<Events> {
   sortedFloors(): Floor[] {
     return [...(this.map?.floors ?? [])].sort((a, b) => a.level - b.level);
   }
+  /** Floors in display order: by level when there are no buildings, else site floors then each building's floors by level. */
+  floorsInOrder(): Floor[] {
+    if (!this.map) return [];
+    const bs = this.buildings();
+    if (!bs.length) return this.sortedFloors();
+    return [...this.floorsIn(null), ...bs.flatMap((b) => this.floorsIn(b.id))];
+  }
   buildings(): Building[] {
     return this.map?.buildings ?? [];
   }

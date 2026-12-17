@@ -356,7 +356,7 @@ export class MapView {
 
     const tagEl = document.createElement('div');
     tagEl.className = 'scene-tag scene-tag--floor';
-    tagEl.textContent = floor.name;
+    tagEl.textContent = store.floorTitle(floor.id) || floor.name;
     const tag = new CSS2DObject(tagEl);
     tag.position.set(0, 0, floor.gridH + 0.8);
     tag.center.set(0, 0);

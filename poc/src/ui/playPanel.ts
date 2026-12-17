@@ -1,5 +1,5 @@
 import { findRoute, type RouteStep } from '../core/pathfinder.ts';
-import { buildingOf } from '../core/buildings.ts';
+import { buildingOf, floorElevation, toSite } from '../core/buildings.ts';
 import { store } from '../core/store.ts';
 import { h, icon } from './dom.ts';
 import { hasDetails, isDestination, isStartPoint, logoSrc, safeUrl, visitorRole, type Block } from '../core/types.ts';
@@ -180,14 +180,22 @@ export class PlayPanel {
     store.setRoute(route);
   }
 
-  /** Visitors with only a destination: start at the entrance nearest to it, which they can change. */
+  /** Visitors with only a destination: start at the entrance nearest to it, which they can change.
+   *  Site distance in cells; height weighs heavily so an entrance on the same level wins, as before. */
   private guessFrom() {
+    const map = store.map;
     const to = this.toId ? store.block(this.toId) : null;
-    if (!to || !store.map) return;
-    const floors = store.sortedFloors();
-    const level = (id: string) => floors.findIndex((f) => f.id === id);
-    const entrances = store.map.blocks.filter((b) => isStart(b) && b.id !== to.id && /entrance|entry|gate/i.test(b.label));
-    const cost = (b: Block) => Math.abs(level(b.floorId) - level(to.floorId)) * 1000 + Math.hypot(b.x - to.x, b.y - to.y);
+    const toFloor = to ? store.floor(to.floorId) : null;
+    if (!to || !map || !toFloor) return;
+    const toPt = toSite(map, toFloor, to.x + to.w / 2, to.y + to.h / 2);
+    const toElev = floorElevation(map, toFloor);
+    const entrances = map.blocks.filter((b) => isStart(b) && b.id !== to.id && /entrance|entry|gate/i.test(b.label));
+    const cost = (b: Block) => {
+      const floor = store.floor(b.floorId);
+      if (!floor) return Infinity;
+      const pt = toSite(map, floor, b.x + b.w / 2, b.y + b.h / 2);
+      return Math.hypot(pt.x - toPt.x, pt.y - toPt.y) + Math.abs(floorElevation(map, floor) - toElev) * 100;
+    };
     const best = entrances.sort((a, b) => cost(a) - cost(b))[0];
     if (!best) return;
     this.fromId = best.id;
@@ -212,18 +220,32 @@ export class PlayPanel {
   private syncFloors(route: ReturnType<typeof findRoute> | null) {
     if (!store.readOnly || !store.map) return;
     const here = this.lockedFrom ? store.block(this.lockedFrom)?.floorId : null;
-    const used = route?.found ? new Set(route.points.map((p) => p.floorId)) : null;
-    // No route: just one floor, like a mall directory: the screen's own floor, else the lowest everyday floor.
-    const home = here ?? store.sortedFloors().find((f) => !f.onDemand)?.id ?? store.sortedFloors()[0]?.id;
+    let shown: Set<string>;
+    if (route?.found) {
+      shown = new Set(route.points.map((p) => p.floorId));
+    } else if (here) {
+      shown = new Set([here]);
+    } else if (store.buildings().length) {
+      shown = new Set(store.floorsIn(null).map((f) => f.id));
+      for (const b of store.buildings()) {
+        const floors = store.floorsIn(b.id);
+        const pick = floors.find((f) => !f.onDemand) ?? floors[0];
+        if (pick) shown.add(pick.id);
+      }
+    } else {
+      // No route: just one floor, like a mall directory: the lowest everyday floor.
+      const home = store.sortedFloors().find((f) => !f.onDemand)?.id ?? store.sortedFloors()[0]?.id;
+      shown = new Set(home ? [home] : []);
+    }
     const changes = store.map.floors
-      .map((f) => ({ f, want: used ? used.has(f.id) : f.id === home }))
+      .map((f) => ({ f, want: shown.has(f.id) }))
       .filter(({ f, want }) => f.visible !== want);
     if (changes.length) store.update(() => changes.forEach(({ f, want }) => (f.visible = want)));
   }
 
   /** Rooms grouped by floor; the start list also offers on-site screens. */
   private roomSelect(value: string | null, placeholder: string, onChange: (id: string | null) => void, withScreens = false) {
-    const floors = store.sortedFloors().reverse();
+    const floors = store.floorsInOrder().reverse();
     const byLabel = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label);
     const sel = h('select', { class: 'input' },
       h('option', { value: '', text: placeholder }),
@@ -341,7 +363,7 @@ export class PlayPanel {
     const start = here
       ? h('div', { class: 'where__here' }, icon('pin'),
         h('span', {}, h('strong', { text: 'You are here' }),
-          h('span', { class: 'muted', text: ` · ${here.label.replace(/^You are here · /, '')}, ${store.floor(here.floorId)?.name ?? ''}` })))
+          h('span', { class: 'muted', text: ` · ${here.label.replace(/^You are here · /, '')}, ${store.floorTitle(here.floorId)}` })))
       : dest || this.fromId ? this.fromRow(!!dest) : null;
     const note = this.linkNote
       ? h('div', { class: 'callout callout--warn' }, icon('alert'), h('p', { text: this.linkNote }),
@@ -371,7 +393,7 @@ export class PlayPanel {
       h('span', { class: 'route-field__dot route-field__dot--from' }),
       h('span', { class: 'where__from-text' },
         h('span', { class: 'muted', text: this.fromGuessed ? 'From the nearest entrance' : 'From' }),
-        h('strong', { text: `${from.label} · ${store.floor(from.floorId)?.name ?? ''}` })),
+        h('strong', { text: `${from.label} · ${store.floorTitle(from.floorId)}` })),
       h('span', { class: 'where__from-change', text: 'Change' }));
   }
 
@@ -387,7 +409,7 @@ export class PlayPanel {
     const list = h('div', { class: 'where__list' });
     const item = (b: Block) => h('button', { class: `place${b.id === this.fromId ? ' is-start' : ''}`, onclick: () => this.setFrom(b.id) },
       h('span', { class: 'place__swatch', style: `--c:${this.colorOf(b)}` }),
-      h('span', { class: 'place__text' }, h('strong', { text: b.label || 'Place' }), h('span', { class: 'muted', text: store.floor(b.floorId)?.name ?? '' })));
+      h('span', { class: 'place__text' }, h('strong', { text: b.label || 'Place' }), h('span', { class: 'muted', text: store.floorTitle(b.floorId) })));
     const section = (title: string, items: Block[]) => items.length
       ? h('section', { class: 'where__section' }, h('h3', { class: 'where__section-title' }, h('span', { text: title }), h('span', { class: 'muted', text: String(items.length) })),
         h('div', { class: 'where__places' }, ...items.map(item)))
@@ -395,11 +417,11 @@ export class PlayPanel {
     const draw = () => {
       const q = this.fromQuery.trim().toLowerCase();
       const byLabel = (a: Block, b: Block) => a.label.localeCompare(b.label);
-      const match = (b: Block) => !q || b.label.toLowerCase().includes(q) || (store.floor(b.floorId)?.name ?? '').toLowerCase().includes(q);
-      const floors = store.sortedFloors();
+      const match = (b: Block) => !q || b.label.toLowerCase().includes(q) || store.floorTitle(b.floorId).toLowerCase().includes(q);
+      const floors = store.floorsInOrder();
       const parts = [
         !q ? section('Entrances and info points', quick.sort(byLabel)) : null,
-        ...floors.map((f) => section(f.name, starts.filter((b) => b.floorId === f.id && match(b) && (q || !quick.includes(b))).sort(byLabel))),
+        ...floors.map((f) => section(store.floorTitle(f.id), starts.filter((b) => b.floorId === f.id && match(b) && (q || !quick.includes(b))).sort(byLabel))),
       ].filter(Boolean) as HTMLElement[];
       list.replaceChildren(...(parts.length ? parts : [h('p', { class: 'empty-note', text: `No places match “${this.fromQuery.trim()}”.` })]));
     };
@@ -457,7 +479,7 @@ export class PlayPanel {
       ].filter((g) => g.items.length);
     }
     if (this.groupBy === 'floor') {
-      return store.sortedFloors().map((f) => ({ id: f.id, name: f.name, color: '', items: places.filter((p) => p.floorId === f.id) }))
+      return store.floorsInOrder().map((f) => ({ id: f.id, name: store.floorTitle(f.id), color: '', items: places.filter((p) => p.floorId === f.id) }))
         .filter((g) => g.items.length);
     }
     const known = new Set(this.categories().map((c) => c.id));
@@ -470,7 +492,7 @@ export class PlayPanel {
   private renderList() {
     if (!this.listEl) return;
     const q = this.query.trim().toLowerCase();
-    const floorName = (id: string) => store.floor(id)?.name ?? '';
+    const floorName = (id: string) => store.floorTitle(id);
     const catOf = (b: Block) => this.categories().find((c) => c.id === b.categoryId);
     const match = (b: Block) => !q || [b.label, floorName(b.floorId), catOf(b)?.name ?? '', b.brand ?? '', b.description ?? '']
       .some((t) => t.toLowerCase().includes(q));
@@ -540,7 +562,7 @@ export class PlayPanel {
   private renderInfo(b: Block) {
     this.el.classList.toggle('is-collapsed', this.collapsed);
     const cat = this.categories().find((c) => c.id === b.categoryId);
-    const floorName = store.floor(b.floorId)?.name ?? '';
+    const floorName = store.floorTitle(b.floorId);
     const close = () => { this.infoId = null; this.renderVisitor(); };
     const isHere = b.id === this.fromId;
     const directions = !isDestination(b) ? null : h('button', {
@@ -583,7 +605,7 @@ export class PlayPanel {
     const brand = b.brand && b.brand !== b.label ? b.brand : '';
     const cat = this.categories().find((c) => c.id === b.categoryId);
     // Without a title the header above already names the place, its category and floor.
-    const meta = (title ? [brand, cat?.name ?? '', store.floor(b.floorId)?.name ?? ''] : [brand]).filter(Boolean).join(' · ');
+    const meta = (title ? [brand, cat?.name ?? '', store.floorTitle(b.floorId)] : [brand]).filter(Boolean).join(' · ');
     const card = logo || b.description || meta || title
       ? h('div', { class: `place-card${title ? '' : ' place-card--bare'}` },
         logo ? h('img', { class: 'place-card__img', src: logo, alt: '' }) : null,
