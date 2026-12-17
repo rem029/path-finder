@@ -1,0 +1,124 @@
+import { h } from './dom.ts';
+
+/** A value-bound form control: `refresh()` pulls the latest value unless the user is editing it. */
+export interface Bound {
+  el: HTMLElement;
+  refresh: () => void;
+}
+
+export const SWATCHES = ['#6c8ebf', '#9a7fbf', '#bf6c7a', '#c98b6b', '#d1a54a', '#8fae6f', '#5fa8a0', '#7f9cb3', '#d9d4c7', '#4a4f57'];
+
+export function row(label: string | HTMLElement, control: HTMLElement, hint?: string) {
+  return h('div', { class: 'field' },
+    typeof label === 'string' ? h('span', { class: 'field__label', text: label }) : label,
+    h('div', { class: 'field__control' }, control),
+    hint ? h('p', { class: 'field__hint', text: hint }) : null,
+  );
+}
+
+export function section(title: string, ...children: (HTMLElement | null | false)[]) {
+  return h('section', { class: 'insp-section' }, h('h3', { class: 'insp-section__title', text: title }), ...children);
+}
+
+export function textField(label: string, get: () => string, set: (v: string) => void, placeholder = ''): Bound {
+  const input = h('input', { class: 'input', type: 'text', placeholder, spellcheck: false }) as HTMLInputElement;
+  input.addEventListener('input', () => set(input.value));
+  input.addEventListener('keydown', (e) => e.key === 'Enter' && input.blur());
+  const refresh = () => { if (document.activeElement !== input) input.value = get(); };
+  refresh();
+  return { el: row(label, input), refresh };
+}
+
+/**
+ * Numeric input. Dragging the label left/right scrubs the value, like Unity's inspector.
+ */
+export function numberField(
+  label: string, get: () => number, set: (v: number) => void,
+  opts: { min?: number; max?: number; step?: number; unit?: string } = {},
+): Bound {
+  const { min = -Infinity, max = Infinity, step = 1 } = opts;
+  const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v / step) * step));
+  const input = h('input', { class: 'input input--num', type: 'number', step: String(step) }) as HTMLInputElement;
+  if (Number.isFinite(min)) input.min = String(min);
+  if (Number.isFinite(max)) input.max = String(max);
+  const commit = () => {
+    const v = Number(input.value);
+    if (Number.isFinite(v) && input.value !== '') set(clamp(v));
+  };
+  input.addEventListener('input', commit);
+  input.addEventListener('blur', () => (input.value = fmt(get())));
+  input.addEventListener('keydown', (e) => e.key === 'Enter' && input.blur());
+
+  const lab = h('span', { class: 'field__label field__label--scrub', text: label, title: 'Drag to change' });
+  lab.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const start = get();
+    lab.setPointerCapture(e.pointerId);
+    document.body.classList.add('is-scrubbing');
+    const move = (ev: PointerEvent) => {
+      const px = step < 1 ? 0.05 : 0.15;
+      set(clamp(start + (ev.clientX - startX) * px * (ev.shiftKey ? 4 : 1)));
+      input.value = fmt(get());
+    };
+    const up = () => {
+      lab.removeEventListener('pointermove', move);
+      document.body.classList.remove('is-scrubbing');
+    };
+    lab.addEventListener('pointermove', move);
+    lab.addEventListener('pointerup', up, { once: true });
+  });
+
+  const fmt = (v: number) => String(Math.round(v * 100) / 100);
+  const refresh = () => { if (document.activeElement !== input) input.value = fmt(get()); };
+  refresh();
+  const control = opts.unit ? h('div', { class: 'input-unit' }, input, h('span', { text: opts.unit })) : input;
+  return { el: row(lab, control), refresh };
+}
+
+/** Two numbers side by side under one label (X/Y, W/H). */
+export function pairField(label: string, a: Bound, b: Bound) {
+  const wrap = h('div', { class: 'field field--pair' }, h('span', { class: 'field__label', text: label }),
+    h('div', { class: 'pair' }, a.el, b.el));
+  return { el: wrap, refresh: () => { a.refresh(); b.refresh(); } };
+}
+
+export function colorField(label: string, get: () => string, set: (v: string) => void): Bound {
+  const input = h('input', { class: 'color-input', type: 'color', title: 'Custom colour' }) as HTMLInputElement;
+  input.addEventListener('input', () => set(input.value));
+  const swatches = SWATCHES.map((c) =>
+    h('button', {
+      class: 'swatch', type: 'button', title: c, style: `--c:${c}`,
+      'aria-label': `Colour ${c}`, onclick: () => set(c),
+    }),
+  );
+  const refresh = () => {
+    const v = get().toLowerCase();
+    if (document.activeElement !== input) input.value = v;
+    swatches.forEach((s) => s.classList.toggle('is-active', s.title === v));
+  };
+  refresh();
+  return { el: row(label, h('div', { class: 'swatches' }, input, ...swatches)), refresh };
+}
+
+export function selectField<T extends string>(
+  label: string, options: { value: T; label: string }[], get: () => T, set: (v: T) => void,
+): Bound {
+  const select = h('select', { class: 'input' },
+    ...options.map((o) => h('option', { value: o.value, text: o.label }))) as HTMLSelectElement;
+  select.addEventListener('change', () => set(select.value as T));
+  const refresh = () => { select.value = get(); };
+  refresh();
+  return { el: row(label, select), refresh };
+}
+
+export function segmented<T extends string>(
+  label: string, options: { value: T; label: string; title?: string }[], get: () => T, set: (v: T) => void,
+): Bound {
+  const buttons = options.map((o) =>
+    h('button', { class: 'seg__btn', type: 'button', text: o.label, title: o.title ?? o.label, onclick: () => set(o.value) }),
+  );
+  const refresh = () => buttons.forEach((b, i) => b.classList.toggle('is-active', options[i].value === get()));
+  refresh();
+  return { el: row(label, h('div', { class: 'seg' }, ...buttons)), refresh };
+}

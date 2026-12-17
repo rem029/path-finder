@@ -1,0 +1,81 @@
+import type { Block, CameraView, Floor, MapData } from '../src/core/types.ts';
+import { BLOCK_TYPES, DEFAULT_SETTINGS } from '../src/core/types.ts';
+
+const MAX_FLOORS = 50;
+const MAX_BLOCKS = 5000;
+const MAX_GRID = 500;
+
+const str = (v: unknown, max = 120, fallback = '') =>
+  typeof v === 'string' ? v.slice(0, max) : fallback;
+const int = (v: unknown, min: number, max: number, fallback: number) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+const num = (v: unknown, min: number, max: number, fallback: number) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+const color = (v: unknown) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : '#888888');
+const vec3 = (v: unknown): [number, number, number] =>
+  Array.isArray(v) && v.length === 3 ? (v.map((n) => num(n, -1e5, 1e5, 0)) as any) : [0, 0, 0];
+
+/** Coerces an untrusted request body into a well-formed MapData, or throws. */
+export function parseMap(id: string, body: any): MapData {
+  if (!body || typeof body !== 'object') throw new Error('Body must be a map object');
+  if (!Array.isArray(body.floors) || !Array.isArray(body.blocks)) throw new Error('floors and blocks are required');
+  if (body.floors.length > MAX_FLOORS) throw new Error(`At most ${MAX_FLOORS} floors`);
+  if (body.blocks.length > MAX_BLOCKS) throw new Error(`At most ${MAX_BLOCKS} blocks`);
+
+  const s = body.settings ?? {};
+  const views: CameraView[] = (Array.isArray(s.views) ? s.views : []).slice(0, 20).map((v: any) => ({
+    name: str(v?.name, 40, 'View'),
+    position: vec3(v?.position),
+    target: vec3(v?.target),
+    ortho: !!v?.ortho,
+  }));
+
+  const floors: Floor[] = body.floors.map((f: any) => ({
+    id: str(f.id, 64),
+    name: str(f.name, 60, 'Floor'),
+    level: int(f.level, -20, 200, 0),
+    gridW: int(f.gridW, 4, MAX_GRID, 40),
+    gridH: int(f.gridH, 4, MAX_GRID, 28),
+    visible: f.visible !== false,
+  }));
+  const floorIds = new Set(floors.map((f) => f.id));
+  if (floors.some((f) => !f.id) || floorIds.size !== floors.length) throw new Error('Floor ids must be unique');
+
+  const blockIds = new Set<string>();
+  const blocks: Block[] = body.blocks.map((b: any) => {
+    const block: Block = {
+      id: str(b.id, 64),
+      floorId: str(b.floorId, 64),
+      type: BLOCK_TYPES.includes(b.type) ? b.type : 'room',
+      x: int(b.x, 0, MAX_GRID, 0),
+      y: int(b.y, 0, MAX_GRID, 0),
+      w: int(b.w, 1, MAX_GRID, 1),
+      h: int(b.h, 1, MAX_GRID, 1),
+      height: num(b.height, 0.01, 50, 1),
+      color: color(b.color),
+      label: str(b.label, 80),
+      linkId: b.linkId ? str(b.linkId, 64) : null,
+      direction: ['up', 'down', 'both'].includes(b.direction) ? b.direction : 'both',
+    };
+    if (!block.id || blockIds.has(block.id)) throw new Error('Block ids must be unique');
+    if (!floorIds.has(block.floorId)) throw new Error(`Block ${block.id} references an unknown floor`);
+    blockIds.add(block.id);
+    return block;
+  });
+
+  return {
+    id,
+    name: str(body.name, 80, 'Untitled map') || 'Untitled map',
+    settings: {
+      floorHeight: num(s.floorHeight, 1, 50, DEFAULT_SETTINGS.floorHeight),
+      cellSize: num(s.cellSize, 0.1, 100, DEFAULT_SETTINGS.cellSize),
+      views,
+    },
+    floors,
+    blocks,
+  };
+}
