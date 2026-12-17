@@ -6,22 +6,76 @@ import { Hierarchy } from './ui/hierarchy.ts';
 import { Inspector } from './ui/inspector.ts';
 import { Palette } from './ui/palette.ts';
 import { PlayPanel } from './ui/playPanel.ts';
+import { h } from './ui/dom.ts';
+import { FloorToggle } from './ui/floorToggle.ts';
 import { bindShortcuts } from './ui/shortcuts.ts';
 import { Toolbar } from './ui/toolbar.ts';
+import { closeOverlays, layoutMode, restorePanels } from './ui/layout.ts';
 
 const $ = (id: string) => document.getElementById(id)!;
+const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
+
+/** /v/<publishId> is the read-only visitor view of a published map. */
+const publishId = location.pathname.match(/^\/v\/([A-Za-z0-9-]+)(?:\/[^/]+)?\/?$/)?.[1] ?? null;
+store.readOnly = !!publishId;
+document.body.classList.toggle('is-visitor', store.readOnly);
+restorePanels();
 
 const viewport = new Viewport($('viewport'));
-new Hierarchy($('hierarchy'));
-const inspector = new Inspector($('inspector'));
-const play = new PlayPanel($('inspector'));
-new Palette($('palette'), $('hint'));
+// Visitors get a bottom "Where to?" sheet over the scene; editors use the right panel.
+const where = h('section', { class: 'where', id: 'where', 'aria-label': 'Find your way' });
+if (store.readOnly) {
+  $('viewport').append(where);
+}
+const play = new PlayPanel(store.readOnly ? where : $('inspector'));
+new FloorToggle($('viewport'));
+if (store.readOnly) {
+  // Keep the building framed above the sheet as it opens, closes or changes height.
+  const sync = () => {
+    const inset = where.offsetHeight + (isPhone() ? 0 : 12);
+    viewport.setBottomInset(inset);
+    document.body.style.setProperty('--sheet-inset', `${inset}px`);
+  };
+  new ResizeObserver(sync).observe(where);
+}
 viewport.tools.onPlayPick = (id) => play.pick(id);
+const inspector = store.readOnly ? null : new Inspector($('inspector'));
+if (!store.readOnly) {
+  new Hierarchy($('hierarchy'));
+  new Palette($('palette'), $('hint'));
+} else {
+  const coarse = window.matchMedia('(pointer: coarse)').matches;
+  $('hint').textContent = coarse
+    ? 'Drag to look around · pinch to zoom · tap a place for details'
+    : 'Drag to move · Alt+drag or right-drag to turn · scroll to zoom · click a place for details';
+}
 
 store.on('mode', (mode) => {
   document.body.classList.toggle('is-playing', mode === 'play');
-  if (mode === 'edit') inspector.render();
+  if (mode === 'edit') inspector?.render();
+  document.body.classList.toggle('sheet-open', mode === 'play');
 });
+
+// Phone layout: the hierarchy is a drawer and the inspector a bottom sheet.
+const scrim = $('scrim');
+const syncScrim = () => (scrim.hidden = !(document.body.classList.contains('drawer-open') || document.body.classList.contains('panel-open')));
+new MutationObserver(syncScrim).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+// Once a route is found, drop the sheet to its peek row so the route is visible.
+store.on('route', (route) => {
+  if (route?.found && isPhone()) document.body.classList.remove('sheet-open');
+});
+scrim.addEventListener('click', closeOverlays);
+$('inspector').addEventListener('click', (e) => {
+  const head = (e.target as HTMLElement).closest('.panel__head');
+  if (head && isPhone()) document.body.classList.toggle('sheet-open');
+});
+// On compact screens, entering Play opens the route panel so visitors and editors see the pickers.
+store.on('mode', (mode) => {
+  if (layoutMode() === 'compact') document.body.classList.toggle('panel-open', mode === 'play');
+});
+
+const toolbar = new Toolbar($('topbar'), viewport, loadMap);
+bindShortcuts(viewport, toolbar);
 
 async function loadMap(id: string) {
   if (store.saveStatus !== 'saved') await store.save();
@@ -32,10 +86,22 @@ async function loadMap(id: string) {
   history.replaceState(null, '', `?map=${id}`);
   document.title = `${map.name} · Wayfinder`;
   viewport.frameAll();
+  toolbar.refreshPublish();
 }
 
-const toolbar = new Toolbar($('topbar'), viewport, loadMap);
-bindShortcuts(viewport, toolbar);
+async function loadVisitor(id: string) {
+  const map = await api.getPublic(id);
+  // "Show only when needed" floors start hidden; the play panel reveals them for a screen or route.
+  // The play panel then shows only the floor that matters (see PlayPanel.syncFloors).
+  map.floors.forEach((f) => f.onDemand && (f.visible = false));
+  store.load(map);
+  store.setMode('play');
+  document.title = `${map.name} · Find your way`;
+  viewport.frameAll();
+  play.start();
+  // start() may have narrowed the visible floors; reframe unless it already focused a screen or a route.
+  if (!store.route?.found && !play.lockedFrom) viewport.frameAll();
+}
 
 window.addEventListener('beforeunload', (e) => {
   if (store.saveStatus === 'dirty' || store.saveStatus === 'saving') {
@@ -46,12 +112,18 @@ window.addEventListener('beforeunload', (e) => {
 
 (async () => {
   try {
-    const maps = await api.listMaps();
-    const wanted = new URLSearchParams(location.search).get('map') ?? localStorage.getItem('wayfinder:map');
-    const id = maps.find((m) => m.id === wanted)?.id ?? maps[0]?.id ?? (await api.createMap('Untitled map')).id;
-    await loadMap(id);
+    if (publishId) {
+      await loadVisitor(publishId);
+    } else {
+      const maps = await api.listMaps();
+      const wanted = new URLSearchParams(location.search).get('map') ?? localStorage.getItem('wayfinder:map');
+      const id = maps.find((m) => m.id === wanted)?.id ?? maps[0]?.id ?? (await api.createMap('Untitled map')).id;
+      await loadMap(id);
+    }
     $('loading').remove();
   } catch (err) {
-    $('loading').textContent = `Could not load the map: ${(err as Error).message}`;
+    $('loading').textContent = publishId
+      ? 'This map is not available. The link may be wrong, or the map was unpublished.'
+      : `Could not load the map: ${(err as Error).message}`;
   }
 })();

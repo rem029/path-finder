@@ -62,5 +62,9 @@ export const ICONS = {
   escalator: '<path d="M3 20h4l10-12h4"/><path d="M14 8h3"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
   alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  panelLeft: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  panelRight: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
   cloud: '<path d="M17.5 19a4.5 4.5 0 0 0 .5-9A6 6 0 0 0 6.3 8.6 5 5 0 0 0 7 19z"/>',
 } as const;

@@ -14,10 +14,14 @@ const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
 
 /**
  * Unity-style scene camera.
+ *  LMB        click to select; click and drag to pan
  *  Alt + LMB  orbit around the pivot
  *  RMB        free look; with WASD / Q E to fly (Shift = faster)
  *  MMB        pan (also LMB while the Hand tool is active)
  *  Wheel      zoom toward the cursor
+ * Touch:
+ *  1 finger   orbit (pan with the Hand tool; tools may claim it, e.g. drawing)
+ *  2 fingers  pan, pinch to zoom, twist to rotate
  * The camera is stored as pivot + yaw/pitch + distance so orbit, focus and
  * view-snapping all share one representation. Perspective and orthographic
  * cameras are kept in sync so switching between them keeps the framing.
@@ -39,13 +43,25 @@ export class CameraController {
   /** Returns false to ignore input (e.g. while a gizmo is being dragged). */
   enabled = () => true;
   onChange: () => void = () => {};
+  /** Whether a single finger should orbit. False while drawing, so the finger draws instead. */
+  touchOrbit = () => true;
+  /** Whether a plain left-drag may pan. False while drawing or grabbing a gizmo handle. */
+  mousePan = () => true;
+  /** Called when a second finger lands, so tools can abandon a one-finger action. */
+  onMultiTouch: () => void = () => {};
 
   private drag: DragMode = null;
+  /** A plain left press that becomes a pan once it moves past the click slop. */
+  private pendingPan: { id: number; x: number; y: number } | null = null;
   private last = new THREE.Vector2();
   private keys = new Set<string>();
   private flySpeed = 1;
   private anim: { from: CamState; to: CamState; t0: number; dur: number } | null = null;
   private dom: HTMLElement;
+  private touches = new Map<number, { x: number; y: number }>();
+  private touchMode: 'none' | 'pending' | 'orbit' | 'pan' | 'gesture' = 'none';
+  private touchStart = { x: 0, y: 0 };
+  private gesture: { cx: number; cy: number; dist: number; angle: number } | null = null;
 
   constructor(dom: HTMLElement) {
     this.dom = dom;
@@ -54,6 +70,7 @@ export class CameraController {
     dom.addEventListener('pointerdown', this.onDown);
     window.addEventListener('pointermove', this.onMove);
     window.addEventListener('pointerup', this.onUp);
+    window.addEventListener('pointercancel', this.onUp);
     dom.addEventListener('wheel', this.onWheel, { passive: false });
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', (e) => this.keys.add(e.code));
@@ -71,7 +88,7 @@ export class CameraController {
     return this.drag === 'look';
   }
   get dragging() {
-    return this.drag !== null;
+    return this.drag !== null || this.touchMode === 'orbit' || this.touchMode === 'pan' || this.touchMode === 'gesture';
   }
 
   forward(out = new THREE.Vector3()) {
@@ -82,8 +99,17 @@ export class CameraController {
     return out.copy(this.pivot).addScaledVector(this.forward(), -this.distance);
   }
 
-  setAspect(w: number, h: number) {
-    this.persp.aspect = w / h;
+  /**
+   * `inset` px at the bottom are covered by UI (the visitor sheet): framing and the view's
+   * centre use only the area above it, while the picture still fills the whole canvas.
+   */
+  setAspect(w: number, h: number, inset = 0) {
+    const visible = Math.max(1, h - inset);
+    this.persp.aspect = w / visible;
+    for (const cam of [this.persp, this.ortho]) {
+      if (inset > 0) cam.setViewOffset(w, visible, 0, 0, w, h);
+      else cam.clearViewOffset();
+    }
     this.persp.updateProjectionMatrix();
     this.apply();
   }
@@ -124,7 +150,10 @@ export class CameraController {
   focus(box: THREE.Box3, padding = 1.35) {
     const size = box.getSize(new THREE.Vector3());
     const radius = Math.max(size.x, size.z, size.y, 2) * 0.5;
-    const fit = radius / Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2));
+    // Fit against the narrower of the vertical and horizontal field of view (portrait phones).
+    const halfV = THREE.MathUtils.degToRad(this.persp.fov / 2);
+    const halfH = Math.atan(Math.tan(halfV) * this.persp.aspect);
+    const fit = radius / Math.tan(Math.min(halfV, halfH));
     this.animateTo({ pivot: box.getCenter(new THREE.Vector3()), distance: Math.max(4, fit * padding) });
   }
 
@@ -196,11 +225,18 @@ export class CameraController {
   // ── Input ───────────────────────────────────────────────
   /** Returns true when the event starts a camera drag (so tools should ignore it). */
   wantsPointer(e: PointerEvent) {
+    if (e.pointerType === 'touch') return this.touches.size >= 2 || this.handTool();
     return e.button === 1 || e.button === 2 || (e.button === 0 && (e.altKey || this.handTool()));
   }
 
   private onDown = (e: PointerEvent) => {
-    if (!this.enabled() || !this.wantsPointer(e)) return;
+    if (e.pointerType === 'touch') return this.touchDown(e);
+    if (!this.enabled()) return;
+    if (!this.wantsPointer(e)) {
+      // A plain click still reaches the tools; only dragging turns it into a pan.
+      if (e.button === 0 && this.mousePan()) this.pendingPan = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      return;
+    }
     this.anim = null;
     this.drag = e.button === 2 ? (e.altKey ? 'pan' : 'look') : e.button === 1 ? 'pan' : e.altKey ? 'orbit' : 'pan';
     this.last.set(e.clientX, e.clientY);
@@ -209,6 +245,18 @@ export class CameraController {
   };
 
   private onMove = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return this.touchMove(e);
+    const p = this.pendingPan;
+    if (p && p.id === e.pointerId) {
+      if (!this.enabled() || !(e.buttons & 1)) { this.pendingPan = null; return; }
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < 4) return;
+      this.pendingPan = null;
+      this.anim = null;
+      this.drag = 'pan';
+      this.last.set(p.x, p.y);
+      this.dom.setPointerCapture(e.pointerId);
+      this.dom.dataset.cameraDrag = 'pan';
+    }
     if (!this.drag) return;
     const dx = e.clientX - this.last.x;
     const dy = e.clientY - this.last.y;
@@ -224,16 +272,93 @@ export class CameraController {
       this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.004, -PITCH_LIMIT, PITCH_LIMIT);
       this.pivot.copy(eye).addScaledVector(this.forward(), this.distance);
     } else if (this.drag === 'pan') {
-      const perPx = (2 * this.distance * Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2))) / this.dom.clientHeight;
-      const q = this.persp.quaternion;
-      this.pivot
-        .addScaledVector(new THREE.Vector3(1, 0, 0).applyQuaternion(q), -dx * perPx)
-        .addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(q), dy * perPx);
+      this.panBy(dx, dy);
     }
     this.apply();
   };
 
+  /** Moves the pivot so the scene follows the pointer by (dx, dy) pixels. */
+  private panBy(dx: number, dy: number) {
+    const perPx = (2 * this.distance * Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2))) / this.dom.clientHeight;
+    const q = this.persp.quaternion;
+    this.pivot
+      .addScaledVector(new THREE.Vector3(1, 0, 0).applyQuaternion(q), -dx * perPx)
+      .addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(q), dy * perPx);
+  }
+
+  // ── Touch ───────────────────────────────────────────────
+  private measure() {
+    const [a, b] = [...this.touches.values()];
+    return {
+      cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2,
+      dist: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)),
+      angle: Math.atan2(b.y - a.y, b.x - a.x),
+    };
+  }
+
+  private touchDown(e: PointerEvent) {
+    this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    this.anim = null;
+    if (this.touches.size === 1) {
+      this.touchStart = { x: e.clientX, y: e.clientY };
+      this.last.set(e.clientX, e.clientY);
+      this.touchMode = this.handTool() ? 'pan' : this.touchOrbit() ? 'pending' : 'none';
+    } else if (this.touches.size === 2) {
+      this.touchMode = 'gesture';
+      this.gesture = this.measure();
+      this.onMultiTouch();
+    }
+  }
+
+  private touchMove(e: PointerEvent) {
+    if (!this.touches.has(e.pointerId)) return;
+    this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.touchMode === 'gesture' && this.touches.size >= 2 && this.gesture) {
+      const m = this.measure();
+      const g = this.gesture;
+      this.panBy(m.cx - g.cx, m.cy - g.cy);
+      let twist = m.angle - g.angle;
+      twist = Math.atan2(Math.sin(twist), Math.cos(twist));
+      this.yaw += twist;
+      this.gesture = m;
+      this.apply();
+      this.zoomAt(m.cx, m.cy, g.dist / m.dist);
+      return;
+    }
+    // A gizmo drag or a drawing stroke owns the finger.
+    if (!this.enabled()) return;
+    if (this.touchMode === 'pending') {
+      if (Math.hypot(e.clientX - this.touchStart.x, e.clientY - this.touchStart.y) < 8) return;
+      this.touchMode = 'orbit';
+      this.dom.dataset.cameraDrag = 'orbit';
+    }
+    const dx = e.clientX - this.last.x;
+    const dy = e.clientY - this.last.y;
+    this.last.set(e.clientX, e.clientY);
+    if (this.touchMode === 'orbit') {
+      this.yaw -= dx * 0.007;
+      this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.007, -PITCH_LIMIT, PITCH_LIMIT);
+      this.apply();
+    } else if (this.touchMode === 'pan') {
+      this.panBy(dx, dy);
+      this.apply();
+    }
+  }
+
+  private touchUp(e: PointerEvent) {
+    this.touches.delete(e.pointerId);
+    // Lifting one finger of a pinch must not turn the other into an orbit jump.
+    if (this.touches.size === 1 && this.touchMode === 'gesture') this.touchMode = 'none';
+    if (this.touches.size === 0) {
+      this.touchMode = 'none';
+      this.gesture = null;
+      delete this.dom.dataset.cameraDrag;
+    }
+  }
+
   private onUp = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return this.touchUp(e);
+    this.pendingPan = null;
     if (!this.drag) return;
     this.drag = null;
     this.flySpeed = 1;
@@ -245,13 +370,15 @@ export class CameraController {
     if (!this.enabled()) return;
     e.preventDefault();
     this.anim = null;
-    const scale = Math.exp(THREE.MathUtils.clamp(e.deltaY, -100, 100) * 0.0015);
+    this.zoomAt(e.clientX, e.clientY, Math.exp(THREE.MathUtils.clamp(e.deltaY, -100, 100) * 0.0015));
+  };
+
+  /** Scales the view distance by `scale`, keeping the point under (x, y) fixed on screen. */
+  private zoomAt(x: number, y: number, scale: number) {
     const nextDistance = THREE.MathUtils.clamp(this.distance * scale, 1, 800);
     const s = nextDistance / this.distance;
-
-    // Zoom toward the point under the cursor so it stays put on screen.
     const rect = this.dom.getBoundingClientRect();
-    const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    const ndc = new THREE.Vector2(((x - rect.left) / rect.width) * 2 - 1, -((y - rect.top) / rect.height) * 2 + 1);
     const ray = new THREE.Raycaster();
     ray.setFromCamera(ndc, this.camera);
     const hit = new THREE.Vector3();
@@ -263,5 +390,5 @@ export class CameraController {
     this.distance = nextDistance;
     this.pivot.copy(newEye).addScaledVector(this.forward(), this.distance);
     this.apply();
-  };
+  }
 }

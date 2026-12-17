@@ -1,10 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import type { Block, Floor, MapData, MapSummary } from '../src/core/types.ts';
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { Block, Floor, MapData, MapSummary, PublishInfo } from '../src/core/types.ts';
 import { DEFAULT_SETTINGS } from '../src/core/types.ts';
-import { demoMap } from './seed.ts';
+import { demoMaps } from './seed.ts';
+import { SLUG_RE, slugify } from '../src/core/slug.ts';
 
 const DB_PATH = resolve(process.env.DB_PATH ?? 'data/map.db');
 mkdirSync(dirname(DB_PATH), { recursive: true });
@@ -42,9 +43,54 @@ db.exec(`
     direction TEXT NOT NULL DEFAULT 'both',
     sort INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS published (
+    id TEXT PRIMARY KEY,
+    map_id TEXT NOT NULL UNIQUE REFERENCES maps(id) ON DELETE CASCADE,
+    data TEXT NOT NULL,
+    published_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   CREATE INDEX IF NOT EXISTS floors_map ON floors(map_id);
+  CREATE UNIQUE INDEX IF NOT EXISTS published_id ON published(id);
+  -- Old link names of renamed maps keep working.
+  CREATE TABLE IF NOT EXISTS publish_aliases (
+    alias TEXT PRIMARY KEY,
+    map_id TEXT NOT NULL REFERENCES maps(id) ON DELETE CASCADE
+  );
   CREATE INDEX IF NOT EXISTS blocks_floor ON blocks(floor_id);
 `);
+
+// Migration: custom link names for rooms and screens.
+if (!(db.prepare('PRAGMA table_info(blocks)').all() as { name: string }[]).some((c) => c.name === 'slug')) {
+  db.exec('ALTER TABLE blocks ADD COLUMN slug TEXT');
+}
+// Migrations: place details, floor surface, uploaded images.
+for (const [table, col, def] of [
+  ['blocks', 'brand', "TEXT NOT NULL DEFAULT ''"],
+  ['blocks', 'description', "TEXT NOT NULL DEFAULT ''"],
+  ['blocks', 'image_id', 'TEXT'],
+  ['floors', 'surface', "TEXT NOT NULL DEFAULT 'grid'"],
+  ['floors', 'shape', 'TEXT'],
+] as const) {
+  if (!(db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  }
+}
+db.exec(`CREATE TABLE IF NOT EXISTS images (
+  id TEXT PRIMARY KEY,
+  map_id TEXT NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
+  mime TEXT NOT NULL,
+  data BLOB NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+)`);
+
+// Migration: floors shown to visitors only when needed.
+if (!(db.prepare('PRAGMA table_info(floors)').all() as { name: string }[]).some((c) => c.name === 'on_demand')) {
+  db.exec('ALTER TABLE floors ADD COLUMN on_demand INTEGER NOT NULL DEFAULT 0');
+}
+// Migration: room categories.
+if (!(db.prepare('PRAGMA table_info(blocks)').all() as { name: string }[]).some((c) => c.name === 'category_id')) {
+  db.exec('ALTER TABLE blocks ADD COLUMN category_id TEXT');
+}
 
 function tx<T>(fn: () => T): T {
   db.exec('BEGIN');
@@ -73,7 +119,7 @@ export function getMap(id: string): MapData | null {
     .prepare('SELECT * FROM floors WHERE map_id = ? ORDER BY sort')
     .all(id)
     .map((r: any): Floor => ({
-      id: r.id, name: r.name, level: r.level, gridW: r.grid_w, gridH: r.grid_h, visible: !!r.visible,
+      id: r.id, name: r.name, level: r.level, gridW: r.grid_w, gridH: r.grid_h, visible: !!r.visible, onDemand: !!r.on_demand, surface: r.surface === 'blocks' ? 'blocks' : 'grid', shape: r.shape ? JSON.parse(r.shape) : null,
     }));
   const blocks = db
     .prepare(
@@ -83,6 +129,11 @@ export function getMap(id: string): MapData | null {
     .map((r: any): Block => ({
       id: r.id, floorId: r.floor_id, type: r.type, x: r.x, y: r.y, w: r.w, h: r.h,
       height: r.height, color: r.color, label: r.label, linkId: r.link_id, direction: r.direction,
+      slug: r.slug ?? null,
+      categoryId: r.category_id ?? null,
+      brand: r.brand ?? '',
+      description: r.description ?? '',
+      imageId: r.image_id ?? null,
     }));
   return {
     id: m.id,
@@ -104,18 +155,18 @@ export function saveMap(map: MapData): MapData {
     ).run(map.id, map.name, JSON.stringify(map.settings));
     db.prepare('DELETE FROM floors WHERE map_id = ?').run(map.id);
     const insFloor = db.prepare(
-      'INSERT INTO floors (id, map_id, name, level, grid_w, grid_h, visible, sort) VALUES (?,?,?,?,?,?,?,?)',
+      'INSERT INTO floors (id, map_id, name, level, grid_w, grid_h, visible, sort, on_demand, surface, shape) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
     );
     map.floors.forEach((f, i) =>
-      insFloor.run(f.id, map.id, f.name, f.level, f.gridW, f.gridH, f.visible ? 1 : 0, i),
+      insFloor.run(f.id, map.id, f.name, f.level, f.gridW, f.gridH, f.visible ? 1 : 0, i, f.onDemand ? 1 : 0, f.surface === 'blocks' ? 'blocks' : 'grid', f.shape ? JSON.stringify(f.shape) : null),
     );
     const insBlock = db.prepare(
-      `INSERT INTO blocks (id, floor_id, type, x, y, w, h, height, color, label, link_id, direction, sort)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO blocks (id, floor_id, type, x, y, w, h, height, color, label, link_id, direction, sort, slug, category_id, brand, description, image_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     );
     map.blocks.forEach((b, i) =>
       insBlock.run(b.id, b.floorId, b.type, b.x, b.y, b.w, b.h, b.height, b.color, b.label,
-        b.linkId, b.direction, i),
+        b.linkId, b.direction, i, b.slug ?? null, b.categoryId ?? null, b.brand ?? '', b.description ?? '', b.imageId ?? null),
     );
   });
   return getMap(map.id)!;
@@ -136,4 +187,107 @@ export function deleteMap(id: string): boolean {
   return db.prepare('DELETE FROM maps WHERE id = ?').run(id).changes > 0;
 }
 
-if (listMaps().length === 0) saveMap(demoMap());
+// ── Publishing ─────────────────────────────────────────────
+/** Error with an HTTP status, for the API layer. */
+export class HttpError extends Error {
+  status: 400 | 404 | 409;
+  constructor(status: 400 | 404 | 409, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const slugTaken = (slug: string, mapId: string) =>
+  !!db.prepare('SELECT 1 FROM published WHERE id = ? AND map_id <> ?').get(slug, mapId) ||
+  !!db.prepare('SELECT 1 FROM publish_aliases WHERE alias = ? AND map_id <> ?').get(slug, mapId);
+
+/** A free link name based on the map name: "demo-building", then "demo-building-2"… */
+function freeSlug(name: string, mapId: string) {
+  const base = slugify(name) || `map-${randomBytes(3).toString('hex')}`;
+  let s = base;
+  for (let n = 2; slugTaken(s, mapId); n++) s = `${base}-${n}`;
+  return s;
+}
+
+export function getPublishInfo(mapId: string): PublishInfo | null {
+  const m = db.prepare('SELECT updated_at FROM maps WHERE id = ?').get(mapId) as { updated_at: string } | undefined;
+  if (!m) return null;
+  const p = db.prepare('SELECT id, published_at FROM published WHERE map_id = ?').get(mapId) as
+    | { id: string; published_at: string }
+    | undefined;
+  return { publishId: p?.id ?? null, publishedAt: p?.published_at ?? null, mapUpdatedAt: m.updated_at };
+}
+
+/**
+ * Publishes (or refreshes) the visitor snapshot. The link name stays the same across
+ * updates unless `slug` asks to rename it (which breaks the old link).
+ */
+export function publishMap(mapId: string, slug?: string): PublishInfo | null {
+  const map = getMap(mapId);
+  if (!map) return null;
+  const current = getPublishInfo(mapId)?.publishId ?? null;
+  let id = current ?? freeSlug(map.name, mapId);
+  if (slug !== undefined && slug !== current) {
+    if (!SLUG_RE.test(slug)) throw new HttpError(400, 'Use 1–60 lowercase letters, numbers and dashes.');
+    if (slugTaken(slug, mapId)) throw new HttpError(409, `“${slug}” is already used by another map.`);
+    if (current) {
+      db.prepare('UPDATE published SET id = ? WHERE map_id = ?').run(slug, mapId);
+      db.prepare('INSERT OR IGNORE INTO publish_aliases (alias, map_id) VALUES (?, ?)').run(current, mapId);
+      db.prepare('DELETE FROM publish_aliases WHERE alias = ?').run(slug);
+    }
+    id = slug;
+  }
+  // Visitors never learn the editable map's id.
+  const snapshot: MapData = { ...map, id, updatedAt: undefined };
+  db.prepare(
+    `INSERT INTO published (id, map_id, data) VALUES (?, ?, ?)
+     ON CONFLICT(map_id) DO UPDATE SET data = excluded.data, published_at = datetime('now')`,
+  ).run(id, mapId, JSON.stringify(snapshot));
+  return getPublishInfo(mapId);
+}
+
+export function unpublishMap(mapId: string): boolean {
+  db.prepare('DELETE FROM publish_aliases WHERE map_id = ?').run(mapId);
+  return db.prepare('DELETE FROM published WHERE map_id = ?').run(mapId).changes > 0;
+}
+
+export function getPublished(publishId: string): MapData | null {
+  const row = db.prepare(
+    `SELECT data, published_at FROM published WHERE id = ?
+     UNION ALL
+     SELECT p.data, p.published_at FROM publish_aliases a JOIN published p ON p.map_id = a.map_id WHERE a.alias = ?
+     LIMIT 1`,
+  ).get(publishId, publishId) as
+    | { data: string; published_at: string }
+    | undefined;
+  return row ? { ...JSON.parse(row.data), updatedAt: row.published_at } : null;
+}
+
+if (listMaps().length === 0) demoMaps().forEach((m) => saveMap(m));
+
+// ── Images ─────────────────────────────────────────────────
+export const MAX_IMAGE_BYTES = 600 * 1024;
+
+/** Detects PNG, JPEG, WebP and GIF by their magic bytes; anything else is refused. */
+export function sniffImage(buf: Uint8Array): string | null {
+  const at = (i: number, ...bytes: number[]) => bytes.every((b, k) => buf[i + k] === b);
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
+  if (at(0, 0xff, 0xd8, 0xff)) return 'image/jpeg';
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return 'image/webp';
+  if (at(0, 0x47, 0x49, 0x46, 0x38)) return 'image/gif';
+  return null;
+}
+
+export function saveImage(mapId: string, data: Uint8Array): string {
+  if (!getMap(mapId)) throw new HttpError(404, 'Map not found');
+  if (data.byteLength > MAX_IMAGE_BYTES) throw new HttpError(400, 'Image too large (max 600 KB).');
+  const mime = sniffImage(data);
+  if (!mime) throw new HttpError(400, 'Use a PNG, JPEG, WebP or GIF image.');
+  const id = randomUUID();
+  db.prepare('INSERT INTO images (id, map_id, mime, data) VALUES (?, ?, ?, ?)').run(id, mapId, mime, data);
+  return id;
+}
+
+export function getImage(id: string): { mime: string; data: Uint8Array } | null {
+  return (db.prepare('SELECT mime, data FROM images WHERE id = ?').get(id) as { mime: string; data: Uint8Array } | undefined) ?? null;
+}

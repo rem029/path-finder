@@ -1,5 +1,7 @@
 import type { Block, CameraView, Floor, MapData } from '../src/core/types.ts';
 import { BLOCK_TYPES, DEFAULT_SETTINGS } from '../src/core/types.ts';
+import type { FloorShape } from '../src/core/types.ts';
+import { slugify } from '../src/core/slug.ts';
 
 const MAX_FLOORS = 50;
 const MAX_BLOCKS = 5000;
@@ -34,6 +36,11 @@ export function parseMap(id: string, body: any): MapData {
     ortho: !!v?.ortho,
   }));
 
+  const categories = (Array.isArray(s.categories) ? s.categories : []).slice(0, 40)
+    .map((c: any) => ({ id: str(c?.id, 64), name: str(c?.name, 40, 'Category').trim() || 'Category', color: color(c?.color) }))
+    .filter((c: { id: string }, i: number, all: { id: string }[]) => c.id && all.findIndex((o) => o.id === c.id) === i);
+  const categoryIds = new Set(categories.map((c: { id: string }) => c.id));
+
   const floors: Floor[] = body.floors.map((f: any) => ({
     id: str(f.id, 64),
     name: str(f.name, 60, 'Floor'),
@@ -41,6 +48,9 @@ export function parseMap(id: string, body: any): MapData {
     gridW: int(f.gridW, 4, MAX_GRID, 40),
     gridH: int(f.gridH, 4, MAX_GRID, 28),
     visible: f.visible !== false,
+    onDemand: f.onDemand === true,
+    surface: f.surface === 'blocks' ? 'blocks' : 'grid',
+    shape: parseShape(f.shape),
   }));
   const floorIds = new Set(floors.map((f) => f.id));
   if (floors.some((f) => !f.id) || floorIds.size !== floors.length) throw new Error('Floor ids must be unique');
@@ -60,6 +70,11 @@ export function parseMap(id: string, body: any): MapData {
       label: str(b.label, 80),
       linkId: b.linkId ? str(b.linkId, 64) : null,
       direction: ['up', 'down', 'both'].includes(b.direction) ? b.direction : 'both',
+      slug: typeof b.slug === 'string' && slugify(b.slug) ? slugify(b.slug) : null,
+      categoryId: typeof b.categoryId === 'string' && categoryIds.has(b.categoryId) ? b.categoryId : null,
+      brand: str(b.brand, 60).trim(),
+      description: str(b.description, 600).trim(),
+      imageId: typeof b.imageId === 'string' && /^[0-9a-f-]{36}$/.test(b.imageId) ? b.imageId : null,
     };
     if (!block.id || blockIds.has(block.id)) throw new Error('Block ids must be unique');
     if (!floorIds.has(block.floorId)) throw new Error(`Block ${block.id} references an unknown floor`);
@@ -74,8 +89,19 @@ export function parseMap(id: string, body: any): MapData {
       floorHeight: num(s.floorHeight, 1, 50, DEFAULT_SETTINGS.floorHeight),
       cellSize: num(s.cellSize, 0.1, 100, DEFAULT_SETTINGS.cellSize),
       views,
+      categories,
     },
     floors,
     blocks,
+  };
+}
+
+function parseShape(s: any): FloorShape | null {
+  if (!s || typeof s !== 'object' || !['rect', 'oval'].includes(s.kind)) return null;
+  const n = (x: unknown, min: number, max: number, d: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : d);
+  return {
+    kind: s.kind, cx: n(s.cx, -MAX_GRID, MAX_GRID * 2, 0), cy: n(s.cy, -MAX_GRID, MAX_GRID * 2, 0),
+    w: n(s.w, 1, MAX_GRID * 2, 10), h: n(s.h, 1, MAX_GRID * 2, 10), rotation: n(s.rotation, -360, 360, 0), radius: n(s.radius, 0, MAX_GRID, 0),
+    holeW: n(s.holeW, 0, MAX_GRID * 2, 0), holeH: n(s.holeH, 0, MAX_GRID * 2, 0), holeX: n(s.holeX, -MAX_GRID, MAX_GRID, 0), holeY: n(s.holeY, -MAX_GRID, MAX_GRID, 0),
   };
 }

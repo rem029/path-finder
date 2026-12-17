@@ -1,10 +1,11 @@
 import { store } from '../core/store.ts';
 import type { Block, BlockType } from '../core/types.ts';
 import { h, icon } from './dom.ts';
+import { closeOverlays, layoutMode } from './layout.ts';
 
-const TYPE_ORDER: BlockType[] = ['room', 'stairs', 'escalator', 'walkway', 'obstacle'];
+const TYPE_ORDER: BlockType[] = ['room', 'kiosk', 'stairs', 'escalator', 'walkway', 'obstacle'];
 const TYPE_NAME: Record<BlockType, string> = {
-  room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', stairs: 'Stairs', escalator: 'Escalator',
+  room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', stairs: 'Stairs', escalator: 'Escalator', kiosk: 'Screen',
 };
 
 /** Left panel: floors (top floor first) with their blocks, like Unity's hierarchy. */
@@ -88,7 +89,13 @@ export class Hierarchy {
   private blockRow(b: Block, selected: boolean) {
     const row = h('div', {
       class: `tree__block${selected ? ' is-selected' : ''}`, role: 'treeitem', tabindex: '0',
-      onclick: () => store.select({ kind: 'block', id: b.id }),
+      onclick: () => {
+        store.select({ kind: 'block', id: b.id });
+        if (layoutMode() !== 'wide') {
+          closeOverlays();
+          store.focus('block', b.id);
+        }
+      },
       ondblclick: () => store.focus('block', b.id),
       onkeydown: (e: KeyboardEvent) => e.key === 'Enter' && store.select({ kind: 'block', id: b.id }),
     },

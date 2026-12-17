@@ -1,4 +1,5 @@
 import type { Block, BlockType, Floor, MapData } from './types.ts';
+import { floorContains } from './shape.ts';
 import { isConnector } from './types.ts';
 
 export interface RouteOptions {
@@ -73,7 +74,11 @@ function buildGrids(map: MapData, blocks: Block[]) {
   };
 
   blocks.forEach((b, bi) => {
-    if (b.type === 'walkway') paint(b, (g, i) => (g.walkable[i] = 1));
+    // Smooth floor shapes trim walkways at their edge: cells whose centre is off the floor don't count.
+    if (b.type === 'walkway') paint(b, (g, i) => {
+      const x = i % g.floor.gridW, y = Math.floor(i / g.floor.gridW);
+      if (floorContains(g.floor, x + 0.5, y + 0.5)) g.walkable[i] = 1;
+    });
     if (isConnector(b.type)) paint(b, (g, i) => { g.walkable[i] = 1; g.connector[i] = bi + 1; });
   });
   blocks.forEach((b) => b.type === 'obstacle' && paint(b, (g, i) => { g.walkable[i] = 0; g.connector[i] = 0; }));
@@ -277,8 +282,8 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
 
   // Rooms: begin and end at the room centre so the line visibly leaves/enters it.
   const centre = (b: Block): RoutePoint => ({ floorId: b.floorId, x: b.x + b.w / 2, y: b.y + b.h / 2 });
-  if (from.type === 'room') points.unshift(centre(from));
-  if (to.type === 'room') points.push(centre(to));
+  if (from.type === 'room' || from.type === 'kiosk') points.unshift(centre(from));
+  if (to.type === 'room' || to.type === 'kiosk') points.push(centre(to));
 
   // Steps.
   const cell = map.settings.cellSize;

@@ -50,6 +50,9 @@ export class Viewport {
     this.cam = new CameraController(canvas);
     this.cube = new ViewCube(this.cam);
     host.appendChild(this.cube.el);
+    this.cube.onFrame = () => this.frameAll(true);
+    this.cube.onLabels = () => this.toggleLabels();
+    this.syncLabelsBtn();
     this.tools = new EditorTools(canvas, this.scene, this.cam, this.mapView);
     this.cam.enabled = () => !this.tools.busy;
     this.cam.handTool = () => store.mode === 'edit' && store.tool === 'hand';
@@ -91,21 +94,39 @@ export class Viewport {
         ? new Set([route.fromId, route.toId, ...route.steps.flatMap((s) => (s.kind === 'connector' ? [s.blockId] : []))])
         : null;
       this.mapView.applyStyles();
-      if (route?.found) this.cam.focus(this.routeView.box(), 1.9);
+      if (route?.found) this.cam.focus(this.routeView.box(), 1.6);
     });
     store.on('focus', ({ kind, id }) => {
       const box = kind === 'block' ? this.mapView.blockBox(id) : this.mapView.floorBox(id);
+      // A screen is one cell: show its surroundings, not just the pillar.
+      if (box && kind === 'block' && store.block(id)?.type === 'kiosk') box.expandByVector(new THREE.Vector3(13, 0, 13));
       if (box) this.cam.focus(box);
     });
   }
 
   /** Frames the whole building from a 3/4 view. */
+  toggleLabels() {
+    this.mapView.setShowLabels(!this.mapView.showLabels);
+    this.syncLabelsBtn();
+  }
+
+  private syncLabelsBtn() {
+    const on = this.mapView.showLabels;
+    this.cube.labelsBtn.classList.toggle('is-off', !on);
+    this.cube.labelsBtn.setAttribute('aria-pressed', String(on));
+    this.cube.labelsBtn.title = on ? 'Hide labels (L)' : 'Show labels (L)';
+  }
+
   frameAll(animate = false) {
     const box = this.mapView.buildingBox();
     if (box.isEmpty()) return;
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
-    const distance = Math.max(size.x, size.z) * 1.25 + size.y;
+    // Fit the footprint to the visible area (narrower of the two FOVs), never wider than the classic framing.
+    const halfV = THREE.MathUtils.degToRad(this.cam.persp.fov / 2);
+    const halfH = Math.atan(Math.tan(halfV) * this.cam.persp.aspect);
+    const fit = (Math.max(size.x, size.z) * 0.5) / Math.tan(Math.min(halfV, halfH)) * 1.08 + size.y;
+    const distance = Math.min(Math.max(size.x, size.z) * 1.25 + size.y, fit);
     if (animate) this.cam.animateTo({ pivot: center, distance, yaw: 0.55, pitch: -0.8 });
     else {
       Object.assign(this.cam, { yaw: 0.55, pitch: -0.8, distance });
@@ -133,12 +154,21 @@ export class Viewport {
     sc.updateProjectionMatrix();
   }
 
+  private bottomInset = 0;
+
+  /** Pixels at the bottom covered by an overlay; the camera frames the area above them. */
+  setBottomInset(px: number) {
+    if (Math.abs(px - this.bottomInset) < 1) return;
+    this.bottomInset = px;
+    this.resize();
+  }
+
   private resize() {
     const w = this.host.clientWidth, h = this.host.clientHeight;
     if (!w || !h) return;
     this.renderer.setSize(w, h);
     this.labels.setSize(w, h);
-    this.cam.setAspect(w, h);
+    this.cam.setAspect(w, h, Math.min(this.bottomInset, h * 0.6));
     this.routeView.setResolution(w, h);
   }
 

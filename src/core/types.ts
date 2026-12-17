@@ -1,7 +1,8 @@
-export type BlockType = 'room' | 'walkway' | 'obstacle' | 'stairs' | 'escalator';
+/** `kiosk` is an on-site screen: a fixed starting point with its own visitor link. */
+export type BlockType = 'room' | 'walkway' | 'obstacle' | 'stairs' | 'escalator' | 'kiosk';
 export type Direction = 'up' | 'down' | 'both';
 
-export const BLOCK_TYPES: BlockType[] = ['room', 'walkway', 'obstacle', 'stairs', 'escalator'];
+export const BLOCK_TYPES: BlockType[] = ['room', 'walkway', 'obstacle', 'stairs', 'escalator', 'kiosk'];
 export const CONNECTOR_TYPES: BlockType[] = ['stairs', 'escalator'];
 export const isConnector = (t: BlockType) => t === 'stairs' || t === 'escalator';
 
@@ -21,7 +22,44 @@ export interface Block {
   /** Connectors sharing a linkId are joined between adjacent floors. */
   linkId: string | null;
   direction: Direction;
+  /** Custom link name for rooms and screens; null = follow the label (see slug.ts). */
+  slug?: string | null;
+  /** Rooms: one of the map's categories (Restaurants, Pantry…); null = uncategorised. */
+  categoryId?: string | null;
+  /** Rooms and screens: brand or operator, e.g. "Nike" (visitors can browse by brand). */
+  brand?: string;
+  /** Rooms and screens: short text shown to visitors. */
+  description?: string;
+  /** Rooms and screens: uploaded logo or photo (served at /api/images/<id>). */
+  imageId?: string | null;
 }
+
+export const imageUrl = (id: string) => `/api/images/${id}`;
+
+/** A map-defined way to group destinations, e.g. "Restaurants" in a mall or "Pantry" in an office. */
+export interface Category {
+  id: string;
+  name: string;
+  color: string;
+}
+
+/** Starter category sets offered in the editor; any map can define its own instead. */
+export const CATEGORY_PRESETS: Record<string, { name: string; color: string }[]> = {
+  Mall: [
+    { name: 'Restaurants', color: '#e07b53' },
+    { name: 'Shops', color: '#5b8def' },
+    { name: 'Services', color: '#8f7fd6' },
+    { name: 'Entertainment', color: '#d65db1' },
+    { name: 'Restrooms', color: '#4fb3a9' },
+  ],
+  Office: [
+    { name: 'Offices', color: '#5b8def' },
+    { name: 'Meeting rooms', color: '#8f7fd6' },
+    { name: 'Management', color: '#c9822b' },
+    { name: 'Pantry', color: '#e07b53' },
+    { name: 'Facilities', color: '#4fb3a9' },
+  ],
+};
 
 export interface Floor {
   id: string;
@@ -30,6 +68,31 @@ export interface Floor {
   gridW: number;
   gridH: number;
   visible: boolean;
+  /** Visitors only see this floor when their screen is on it or their route uses it (e.g. a small upper deck). */
+  onDemand?: boolean;
+  /** Floor surface: the whole grid (default) or only the cells under blocks (round buildings, atrium holes). */
+  surface?: 'grid' | 'blocks';
+  /** Smooth floor outline (see shape.ts). Absent or 'grid' = the whole grid rectangle. */
+  shape?: FloorShape | null;
+}
+
+export interface FloorShape {
+  kind: 'grid' | 'rect' | 'oval';
+  /** Centre, in grid cells. */
+  cx: number;
+  cy: number;
+  /** Size, in grid cells. */
+  w: number;
+  h: number;
+  /** Degrees, clockwise on the plan. */
+  rotation: number;
+  /** Rectangles: corner radius in cells. */
+  radius: number;
+  /** Optional hole of the same kind (0 = none), offset from the centre along the shape's own axes. */
+  holeW: number;
+  holeH: number;
+  holeX: number;
+  holeY: number;
 }
 
 export interface CameraView {
@@ -43,6 +106,7 @@ export interface MapSettings {
   floorHeight: number;
   cellSize: number;
   views: CameraView[];
+  categories: Category[];
 }
 
 export interface MapData {
@@ -52,6 +116,14 @@ export interface MapData {
   floors: Floor[];
   blocks: Block[];
   updatedAt?: string;
+}
+
+/** A published, read-only snapshot of a map, served to visitors at /v/<publishId>. */
+export interface PublishInfo {
+  publishId: string | null;
+  publishedAt: string | null;
+  /** When the editable map last changed, to tell whether the snapshot is out of date. */
+  mapUpdatedAt: string;
 }
 
 export interface MapSummary {
@@ -66,6 +138,14 @@ export const TYPE_DEFAULTS: Record<BlockType, { color: string; height: number; l
   obstacle: { color: '#4a4f57', height: 2, label: 'Obstacle' },
   stairs: { color: '#c9822b', height: 0.3, label: 'Stairs' },
   escalator: { color: '#2f9e8f', height: 0.3, label: 'Escalator' },
+  kiosk: { color: '#d65db1', height: 1.8, label: 'Screen' },
 };
 
-export const DEFAULT_SETTINGS: MapSettings = { floorHeight: 4, cellSize: 1, views: [] };
+/** Places people can start a route from: rooms and on-site screens. */
+export const isStartPoint = (t: BlockType) => t === 'room' || t === 'kiosk';
+
+/** Visitor link for a published map, optionally pinned to a screen as the fixed start. */
+export const visitorUrl = (origin: string, publishSlug: string, screenSlug?: string) =>
+  `${origin}/v/${publishSlug}${screenSlug ? `/${screenSlug}` : ''}`;
+
+export const DEFAULT_SETTINGS: MapSettings = { floorHeight: 4, cellSize: 1, views: [], categories: [] };

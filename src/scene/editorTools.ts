@@ -5,7 +5,8 @@ import { TYPE_DEFAULTS } from '../core/types.ts';
 import type { CameraController } from './cameraController.ts';
 import type { MapView } from './mapView.ts';
 
-const CLICK_SLOP = 4;
+const CLICK_SLOP = { mouse: 4, touch: 10 };
+const COARSE = window.matchMedia('(pointer: coarse)').matches;
 
 /**
  * Scene interaction: picking, drawing new blocks by dragging on the active
@@ -33,7 +34,7 @@ export class EditorTools {
     this.gizmo = new TransformControls(cam.camera, dom);
     this.gizmo.setTranslationSnap(1);
     this.gizmo.setScaleSnap(1);
-    this.gizmo.setSize(0.9);
+    this.gizmo.setSize(COARSE ? 1.5 : 0.9);
     scene.add(this.gizmo.getHelper());
     this.gizmo.addEventListener('objectChange', this.onGizmoChange);
     this.gizmo.addEventListener('mouseUp', this.onGizmoCommit);
@@ -54,6 +55,16 @@ export class EditorTools {
       this.view.setHover(null);
     });
     dom.addEventListener('dblclick', this.onDoubleClick);
+    cam.touchOrbit = () => !(store.mode === 'edit' && store.tool === 'draw');
+    cam.mousePan = () => !(store.mode === 'edit' && store.tool === 'draw') && !this.gizmo.axis;
+    cam.onMultiTouch = () => this.cancel();
+  }
+
+  /** Abandons a pending tap or drawing stroke (e.g. a second finger turned it into a pinch). */
+  cancel() {
+    this.down = null;
+    this.drawing = false;
+    this.preview.visible = false;
   }
 
   get busy() {
@@ -72,7 +83,7 @@ export class EditorTools {
     } else {
       this.gizmo.attach(mesh);
       this.attachedId = b.id;
-      this.gizmo.setMode(store.tool === 'scale' ? 'scale' : 'translate');
+      this.gizmo.setMode(store.tool === 'scale' && b.type !== 'kiosk' ? 'scale' : 'translate');
       const tall = b.type === 'room' || b.type === 'obstacle';
       this.gizmo.showY = store.tool === 'scale' && tall;
     }
@@ -137,6 +148,8 @@ export class EditorTools {
       if (cell) this.showPreview(this.down.cell, cell);
       return;
     }
+    // Touch has no hover.
+    if (e.pointerType === 'touch') return;
     if (store.mode === 'edit' && store.tool === 'draw') {
       const cell = this.cellAt(e);
       if (cell) this.showPreview(cell, cell);
@@ -154,15 +167,18 @@ export class EditorTools {
     if (this.drawing && down.cell) {
       this.drawing = false;
       this.dom.releasePointerCapture(e.pointerId);
+      if (e.pointerType === 'touch') this.preview.visible = false;
       const end = this.cellAt(e, true) ?? down.cell;
       const x = Math.min(down.cell.x, end.x), y = Math.min(down.cell.y, end.y);
       const w = Math.abs(down.cell.x - end.x) + 1, h = Math.abs(down.cell.y - end.y) + 1;
-      store.addBlock(store.drawType, store.activeFloorId!, x, y, w, h);
-      this.showPreview(end, end);
+      if (store.drawType === 'kiosk') store.addBlock('kiosk', store.activeFloorId!, end.x, end.y, 1, 1);
+      else store.addBlock(store.drawType, store.activeFloorId!, x, y, w, h);
+      if (e.pointerType !== 'touch') this.showPreview(end, end);
       return;
     }
 
-    const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y) > CLICK_SLOP;
+    const slop = e.pointerType === 'touch' ? CLICK_SLOP.touch : CLICK_SLOP.mouse;
+    const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y) > slop;
     if (moved || this.gizmo.dragging) return;
     const id = this.pickBlock(e);
     if (store.mode === 'play') {

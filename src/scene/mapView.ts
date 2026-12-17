@@ -1,11 +1,16 @@
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { maskToRects } from '../core/rects.ts';
+import { shapeOutline } from '../core/shape.ts';
+import type { FloorShape } from '../core/types.ts';
 import { store } from '../core/store.ts';
 import type { Block, BlockType, Floor } from '../core/types.ts';
-import { isConnector } from '../core/types.ts';
+import { imageUrl, isConnector } from '../core/types.ts';
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1).translate(0.5, 0.5, 0.5);
 const UNIT_EDGES = new THREE.EdgesGeometry(UNIT_BOX);
+const KIOSK_BOX = new THREE.BoxGeometry(0.42, 1, 0.42).translate(0.5, 0.5, 0.5);
 const SLAB_THICKNESS = 0.12;
 
 /** Repeating surface patterns so connectors read differently from rooms at a glance. */
@@ -65,6 +70,14 @@ export class MapView {
   routeFloors: Set<string> | null = null;
   /** In play mode with a route, only these blocks keep their labels. */
   routeLabels: Set<string> | null = null;
+  /** Scene labels on or off (saved per browser). Route and selection labels stay when off. */
+  showLabels = localStorage.getItem('wayfinder:labels') !== 'off';
+
+  setShowLabels(on: boolean) {
+    this.showLabels = on;
+    localStorage.setItem('wayfinder:labels', on ? 'on' : 'off');
+    this.applyStyles();
+  }
 
   constructor() {
     this.root.add(this.links);
@@ -115,8 +128,10 @@ export class MapView {
     group.position.y = store.floorElevation(floor);
     group.userData.floorId = floor.id;
 
-    const slabGeo = new THREE.BoxGeometry(floor.gridW, SLAB_THICKNESS, floor.gridH)
-      .translate(floor.gridW / 2, -SLAB_THICKNESS / 2 - 0.005, floor.gridH / 2);
+    const shape = floor.shape && floor.shape.kind !== 'grid' ? floor.shape : null;
+    const slabGeo = shape ? shapedSlab(shape)
+      : floor.surface === 'blocks' ? footprintSlab(floor) : new THREE.BoxGeometry(floor.gridW, SLAB_THICKNESS, floor.gridH)
+        .translate(floor.gridW / 2, -SLAB_THICKNESS / 2 - 0.005, floor.gridH / 2);
     const slab = new THREE.Mesh(slabGeo, new THREE.MeshStandardMaterial({ color: 0x2e3136, roughness: 0.95 }));
     slab.receiveShadow = true;
     slab.userData.floorId = floor.id;
@@ -126,9 +141,13 @@ export class MapView {
       new THREE.LineBasicMaterial({ color: 0x4a4e57, transparent: true, opacity: 0.55 }),
     );
     grid.position.y = 0.002;
+    if (shape) clipToShape(grid.material as THREE.Material, shape);
 
+    // "Only under blocks" floors have an irregular edge: outline the grid instead of every slab piece.
     const outline = new THREE.LineSegments(
-      new THREE.EdgesGeometry(slabGeo),
+      shape ? shapeEdges(shape) : new THREE.EdgesGeometry(floor.surface === 'blocks'
+        ? new THREE.PlaneGeometry(floor.gridW, floor.gridH).rotateX(-Math.PI / 2).translate(floor.gridW / 2, -0.01, floor.gridH / 2)
+        : slabGeo),
       new THREE.LineBasicMaterial({ color: 0x5a5f6a, transparent: true }),
     );
 
@@ -159,7 +178,14 @@ export class MapView {
       tex.needsUpdate = true;
       mat.map = tex;
     }
-    const mesh = new THREE.Mesh(UNIT_BOX, mat);
+    if (b.type === 'kiosk') {
+      mat.emissive.set(b.color);
+      mat.emissiveIntensity = 0.25;
+    }
+    // On shaped floors, walkways are trimmed exactly at the outline (and the hole).
+    const fshape = store.floor(b.floorId)?.shape;
+    if (flat && fshape && fshape.kind !== 'grid') clipToShape(mat, fshape);
+    const mesh = new THREE.Mesh(b.type === 'kiosk' ? KIOSK_BOX : UNIT_BOX, mat);
     mesh.position.set(b.x, flat ? 0.004 : 0, b.y);
     mesh.scale.set(b.w, b.height, b.h);
     mesh.castShadow = !flat;
@@ -170,8 +196,15 @@ export class MapView {
 
     if (b.label && b.type !== 'walkway' && b.type !== 'obstacle') {
       const el = document.createElement('div');
-      el.className = `scene-tag scene-tag--${b.type}`;
-      el.textContent = b.label;
+      el.className = `scene-tag scene-tag--${b.type}${b.imageId ? ' scene-tag--img' : ''}`;
+      if (b.imageId) {
+        const img = document.createElement('img');
+        img.src = imageUrl(b.imageId);
+        img.alt = '';
+        img.loading = 'lazy';
+        el.append(img);
+      }
+      el.append(b.label);
       const label = new CSS2DObject(el);
       floor.group.add(label);
       this.labels.set(b.id, label);
@@ -237,7 +270,10 @@ export class MapView {
       const b = store.block(id);
       const dim = !b || (editing ? b.floorId !== store.activeFloorId : !!this.routeFloors && !this.routeFloors.has(b.floorId));
       const offRoute = !editing && !!this.routeLabels && !this.routeLabels.has(id);
-      label.visible = !!b && !dim && !offRoute && !!store.floor(b.floorId)?.visible;
+      // With labels off, keep the ones that explain what you're looking at: the route, the selection, "You are here".
+      const keep = editing ? id === this.selectedId
+        : (!!this.routeLabels && this.routeLabels.has(id)) || (!!b && b.type === 'kiosk' && b.label.startsWith('You are here'));
+      label.visible = !!b && !dim && !offRoute && !!store.floor(b.floorId)?.visible && (this.showLabels || keep);
     }
     this.links.children.forEach((line) => {
       const [a, b] = line.userData.floors as string[];
@@ -249,6 +285,7 @@ export class MapView {
     this.selectedId = id;
     this.selectionEdges.removeFromParent();
     this.labels.forEach((l, bid) => l.element.classList.toggle('is-selected', bid === id));
+    if (!this.showLabels) this.applyStyles(); // the selected block keeps its label while labels are off
     const mesh = id ? this.blockMeshes.get(id) : null;
     if (mesh) mesh.add(this.selectionEdges);
   }
@@ -256,10 +293,11 @@ export class MapView {
   setHover(id: string | null) {
     if (id === this.hoverId) return;
     const prev = this.hoverId && this.blockMeshes.get(this.hoverId);
-    if (prev) (prev.material as THREE.MeshStandardMaterial).emissive.setHex(0x000000);
+    const prevBlock = this.hoverId ? store.block(this.hoverId) : null;
+    if (prev) (prev.material as THREE.MeshStandardMaterial).emissive.set(prevBlock?.type === 'kiosk' ? prevBlock.color : 0x000000);
     this.hoverId = id;
     const next = id && this.blockMeshes.get(id);
-    if (next) (next.material as THREE.MeshStandardMaterial).emissive.setHex(0x1d2a3d);
+    if (next && store.block(id)?.type !== 'kiosk') (next.material as THREE.MeshStandardMaterial).emissive.setHex(0x1d2a3d);
   }
 
   /** World-space bounds of a block, for camera focus. */
@@ -277,7 +315,9 @@ export class MapView {
 
   buildingBox() {
     const box = new THREE.Box3();
-    store.map?.floors.forEach((f) => box.union(this.floorBox(f.id)!));
+    const floors = store.map?.floors ?? [];
+    const shown = floors.filter((f) => f.visible);
+    (shown.length ? shown : floors).forEach((f) => box.union(this.floorBox(f.id)!));
     return box;
   }
 
@@ -287,7 +327,7 @@ export class MapView {
     this.blockMeshes.forEach((mesh) => {
       const b = store.block(mesh.userData.blockId);
       if (!b || !store.floor(b.floorId)?.visible) return;
-      if (store.mode === 'edit' ? b.floorId === store.activeFloorId : b.type === 'room') out.push(mesh);
+      if (store.mode === 'edit' ? b.floorId === store.activeFloorId : b.type === 'room' || b.type === 'kiosk') out.push(mesh);
     });
     return out;
   }
@@ -299,4 +339,85 @@ function setOpacity(mat: THREE.Material, opacity: number) {
   mat.transparent = transparent;
   mat.opacity = opacity;
   mat.depthWrite = !transparent || opacity > 0.5;
+}
+
+/** Slab made only of the cells covered by this floor's blocks (round buildings, open atriums). */
+function footprintSlab(floor: Floor): THREE.BufferGeometry {
+  const mask = Array.from({ length: floor.gridH }, () => Array<boolean>(floor.gridW).fill(false));
+  for (const b of store.map?.blocks ?? []) {
+    if (b.floorId !== floor.id) continue;
+    for (let y = Math.max(0, b.y); y < Math.min(floor.gridH, b.y + b.h); y++) {
+      for (let x = Math.max(0, b.x); x < Math.min(floor.gridW, b.x + b.w); x++) mask[y][x] = true;
+    }
+  }
+  const parts = maskToRects(mask).map((r) =>
+    new THREE.BoxGeometry(r.w, SLAB_THICKNESS, r.h).translate(r.x + r.w / 2, -SLAB_THICKNESS / 2 - 0.005, r.y + r.h / 2));
+  if (!parts.length) return new THREE.BoxGeometry(0.001, 0.001, 0.001);
+  const merged = mergeGeometries(parts) ?? parts[0];
+  parts.forEach((p) => p !== merged && p.dispose());
+  return merged;
+}
+
+/** Smooth slab for a shaped floor (outline with optional hole), top at y = 0. */
+function shapedSlab(s: FloorShape): THREE.BufferGeometry {
+  const { outer, hole } = shapeOutline(s);
+  const shape = new THREE.Shape(outer.map(([x, y]) => new THREE.Vector2(x, y)));
+  if (hole) shape.holes.push(new THREE.Path(hole.map(([x, y]) => new THREE.Vector2(x, y))));
+  return new THREE.ExtrudeGeometry(shape, { depth: SLAB_THICKNESS, bevelEnabled: false, curveSegments: 1 })
+    .rotateX(Math.PI / 2) // plan y → world z, extrusion goes downwards
+    .translate(0, -0.005, 0);
+}
+
+/** Outline (outer edge and hole) as line segments at slab level. */
+function shapeEdges(s: FloorShape): THREE.BufferGeometry {
+  const { outer, hole } = shapeOutline(s);
+  const pts: number[] = [];
+  for (const loop of [outer, hole]) {
+    if (!loop) continue;
+    loop.forEach(([x, y], i) => {
+      const [nx, ny] = loop[(i + 1) % loop.length];
+      pts.push(x, 0, y, nx, 0, ny);
+    });
+  }
+  return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+}
+
+/** Discards fragments outside the floor shape (same maths as shape.ts), for walkways and grid lines. */
+function clipToShape(mat: THREE.Material, s: FloorShape) {
+  const holeR = s.radius * Math.min(s.holeW / s.w, s.holeH / s.h) || 0;
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, {
+      uClipC: { value: new THREE.Vector2(s.cx, s.cy) },
+      uClipSize: { value: new THREE.Vector2(s.w, s.h) },
+      uClipRot: { value: (s.rotation * Math.PI) / 180 },
+      uClipRad: { value: s.radius },
+      uClipKind: { value: s.kind === 'oval' ? 0 : 1 },
+      uClipHole: { value: new THREE.Vector2(s.holeW, s.holeH) },
+      uClipHoleOff: { value: new THREE.Vector2(s.holeX, s.holeY) },
+      uClipHoleRad: { value: holeR },
+    });
+    shader.vertexShader = shader.vertexShader
+      .replace('void main() {', 'varying vec2 vClipPlan;\nvoid main() {')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvClipPlan = (modelMatrix * vec4(transformed, 1.0)).xz;');
+    shader.fragmentShader = shader.fragmentShader.replace('void main() {', `
+varying vec2 vClipPlan;
+uniform vec2 uClipC, uClipSize, uClipHole, uClipHoleOff;
+uniform float uClipRot, uClipRad, uClipHoleRad;
+uniform int uClipKind;
+float clipTest(vec2 q, vec2 size, float rad) {
+  if (size.x <= 0.0 || size.y <= 0.0) return 1.0;
+  if (uClipKind == 0) { vec2 e = q / (size * 0.5); return dot(e, e) - 1.0; }
+  float r = min(rad, min(size.x, size.y) * 0.5);
+  vec2 d = abs(q) - (size * 0.5 - r);
+  return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+}
+void main() {
+  vec2 dd = vClipPlan - uClipC;
+  float cr = cos(uClipRot), sr = sin(uClipRot);
+  vec2 q = vec2(dd.x * cr + dd.y * sr, -dd.x * sr + dd.y * cr);
+  if (clipTest(q, uClipSize, uClipRad) > 0.0) discard;
+  if (uClipHole.x > 0.0 && uClipHole.y > 0.0 && clipTest(q - uClipHoleOff, uClipHole, uClipHoleRad) < 0.0) discard;
+`);
+  };
+  mat.customProgramCacheKey = () => 'floor-clip';
 }

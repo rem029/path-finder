@@ -41,6 +41,10 @@ export class ViewCube {
   private hovered = -1;
   private ray = new THREE.Raycaster();
   private projBtn: HTMLButtonElement;
+  /** Frames the whole building. */
+  onFrame: () => void = () => {};
+  onLabels: () => void = () => {};
+  readonly labelsBtn = document.createElement('button');
   private cam: CameraController;
 
   constructor(cam: CameraController) {
@@ -64,7 +68,18 @@ export class ViewCube {
       cam.setOrtho(!cam.isOrtho);
       this.syncLabel();
     });
-    this.el.appendChild(this.projBtn);
+    const frameBtn = document.createElement('button');
+    frameBtn.className = 'view-cube__proj';
+    frameBtn.textContent = 'Fit';
+    frameBtn.title = 'Show the whole building (Shift+F)';
+    frameBtn.addEventListener('click', () => this.onFrame());
+    const row = document.createElement('div');
+    row.className = 'view-cube__row';
+    this.labelsBtn.className = 'view-cube__proj';
+    this.labelsBtn.textContent = 'Labels';
+    this.labelsBtn.addEventListener('click', () => this.onLabels());
+    row.append(this.projBtn, frameBtn, this.labelsBtn);
+    this.el.appendChild(row);
     this.syncLabel();
 
     const canvas = this.renderer.domElement;

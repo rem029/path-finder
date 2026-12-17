@@ -3,6 +3,8 @@ import { Emitter } from './emitter.ts';
 import type { RouteResult } from './pathfinder.ts';
 import type { Block, BlockType, Floor, MapData } from './types.ts';
 import { TYPE_DEFAULTS, isConnector } from './types.ts';
+import { cellTouchesFloor } from './shape.ts';
+import { maskToRects } from './rects.ts';
 
 export type Tool = 'hand' | 'move' | 'scale' | 'draw';
 export type Mode = 'edit' | 'play';
@@ -19,6 +21,7 @@ type Events = {
   route: RouteResult | null;
   history: void;
   focus: { kind: 'block' | 'floor'; id: string };
+  publish: string | null;
 };
 
 const HISTORY_LIMIT = 100;
@@ -36,6 +39,10 @@ class Store extends Emitter<Events> {
   saveStatus: SaveStatus = 'saved';
   saveError = '';
   route: RouteResult | null = null;
+  /** Visitor mode: the map can be viewed and routed, never edited or saved. */
+  readOnly = false;
+  /** Public id of the loaded map's visitor snapshot, if published. */
+  publishId: string | null = null;
 
   private undoStack: string[] = [];
   private redoStack: string[] = [];
@@ -95,6 +102,11 @@ class Store extends Emitter<Events> {
    */
   update(fn: (map: MapData) => void, opts: { coalesce?: string; structural?: boolean } = {}) {
     if (!this.map) return;
+    if (this.readOnly) {
+      fn(this.map);
+      this.emit('map', { structural: true });
+      return;
+    }
     const now = performance.now();
     const coalesce =
       opts.coalesce && this.lastCoalesce?.key === opts.coalesce && now - this.lastCoalesce.at < COALESCE_MS;
@@ -142,7 +154,7 @@ class Store extends Emitter<Events> {
   }
 
   async save() {
-    if (!this.map) return;
+    if (!this.map || this.readOnly) return;
     clearTimeout(this.saveTimer);
     const snapshot = JSON.stringify(this.map);
     this.setSaveStatus('saving');
@@ -200,7 +212,7 @@ class Store extends Emitter<Events> {
   }
 
   setMode(mode: Mode) {
-    if (mode === this.mode) return;
+    if (mode === this.mode || (this.readOnly && mode === 'edit')) return;
     this.mode = mode;
     if (mode === 'play') this.select(null);
     else this.setRoute(null);
@@ -210,6 +222,12 @@ class Store extends Emitter<Events> {
   setRoute(route: RouteResult | null) {
     this.route = route;
     this.emit('route', route);
+  }
+
+  setPublishId(id: string | null) {
+    if (id === this.publishId) return;
+    this.publishId = id;
+    this.emit('publish', id);
   }
 
   focus(kind: 'block' | 'floor', id: string) {
@@ -262,7 +280,7 @@ class Store extends Emitter<Events> {
     if (!src) return;
     const floor = this.floor(src.floorId)!;
     const copy: Block = {
-      ...src, id: uid(), linkId: null,
+      ...src, id: uid(), linkId: null, slug: null,
       x: Math.min(src.x + 1, floor.gridW - src.w), y: Math.min(src.y + 1, floor.gridH - src.h),
     };
     this.update((m) => m.blocks.push(copy));
@@ -333,7 +351,7 @@ class Store extends Emitter<Events> {
     const floors = this.sortedFloors();
     const level = floors[floors.length - 1].level + 1;
     const floor: Floor = { ...src, id: uid(), name: `${src.name} copy`, level };
-    const blocks = this.blocksOn(id).map((b) => ({ ...b, id: uid(), floorId: floor.id, linkId: null }));
+    const blocks = this.blocksOn(id).map((b) => ({ ...b, id: uid(), floorId: floor.id, linkId: null, slug: null }));
     this.update((m) => {
       m.floors.push(floor);
       m.blocks.push(...blocks);
@@ -354,6 +372,26 @@ class Store extends Emitter<Events> {
     });
     this.select(null);
     if (this.activeFloorId === id) this.setActiveFloor(this.sortedFloors()[0]?.id ?? null);
+  }
+
+  /** Covers every free cell of the floor's shape with walkway (trimmed smoothly at the edge). Returns how many blocks were added. */
+  fillFloorWithWalkway(floorId: string): number {
+    const floor = this.floor(floorId);
+    if (!floor) return 0;
+    const used = Array.from({ length: floor.gridH }, () => Array<boolean>(floor.gridW).fill(false));
+    for (const b of this.blocksOn(floorId)) {
+      for (let y = Math.max(0, b.y); y < Math.min(floor.gridH, b.y + b.h); y++)
+        for (let x = Math.max(0, b.x); x < Math.min(floor.gridW, b.x + b.w); x++) used[y][x] = true;
+    }
+    const mask = used.map((row, y) => row.map((u, x) => !u && cellTouchesFloor(floor, x, y)));
+    const rects = maskToRects(mask);
+    if (!rects.length) return 0;
+    this.update((m) => {
+      for (const r of rects) {
+        m.blocks.push({ id: uid(), floorId, type: 'walkway', ...r, ...TYPE_DEFAULTS.walkway, label: 'Floor walkway', linkId: null, direction: 'both' });
+      }
+    });
+    return rects.length;
   }
 
   patchFloor(id: string, patch: Partial<Floor>, coalesce?: string) {

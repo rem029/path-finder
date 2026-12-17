@@ -3,6 +3,7 @@ import { BLOCK_TYPES } from '../core/types.ts';
 import type { Viewport } from '../scene/viewport.ts';
 import { isTyping } from './dom.ts';
 import type { Toolbar } from './toolbar.ts';
+import { togglePanel } from './layout.ts';
 
 /** Unity-like keyboard shortcuts. */
 export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
@@ -13,6 +14,15 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
     }
     const ctrl = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
+    if (!ctrl && !e.altKey && (e.key === '[' || e.key === ']')) {
+      togglePanel(e.key === '[' ? 'left' : 'right');
+      return;
+    }
+    if (!ctrl && !e.altKey && key === 'l') { e.preventDefault(); vp.toggleLabels(); return; }
+    if (store.readOnly) {
+      if (key === 'f') { e.preventDefault(); vp.frameAll(true); }
+      return;
+    }
 
     // While flying (right mouse held), WASD/QE move the camera instead.
     if (vp.cam.flying && !ctrl && ['w', 'a', 's', 'd', 'q', 'e'].includes(key)) return;
@@ -46,7 +56,7 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
     if (key === 'q') store.setTool('hand');
     else if (key === 'w') store.setTool('move');
     else if (key === 'r') store.setTool('scale');
-    else if (/^[1-5]$/.test(e.key)) store.setTool('draw', BLOCK_TYPES[Number(e.key) - 1]);
+    else if (/^[1-6]$/.test(e.key)) store.setTool('draw', BLOCK_TYPES[Number(e.key) - 1]);
     else if (e.key === 'Escape') {
       if (store.tool === 'draw') store.setTool('move');
       else store.select(null);

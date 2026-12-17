@@ -2,6 +2,9 @@ import { store } from '../core/store.ts';
 import type { BlockType } from '../core/types.ts';
 import { BLOCK_TYPES, TYPE_DEFAULTS } from '../core/types.ts';
 import { h, icon } from './dom.ts';
+import type { Tool } from '../core/store.ts';
+
+const COARSE = window.matchMedia('(pointer: coarse)').matches;
 
 const INFO: Record<BlockType, { name: string; tip: string }> = {
   room: { name: 'Room', tip: 'A place people go to. Routes start and end at rooms.' },
@@ -9,12 +12,14 @@ const INFO: Record<BlockType, { name: string; tip: string }> = {
   obstacle: { name: 'Obstacle', tip: 'Walls and pillars. Blocks walkways.' },
   stairs: { name: 'Stairs', tip: 'Walkable. Link to another floor to change floors.' },
   escalator: { name: 'Escalator', tip: 'Like stairs, preferred by routes, can be one-way.' },
+  kiosk: { name: 'Screen', tip: 'An on-site screen. Its own visitor link starts routes here. Place it on a walkway.' },
 };
 
 /** Bottom bar under the scene: block types to draw, active floor switcher and a contextual hint. */
 export class Palette {
   private el: HTMLElement;
   private buttons = new Map<BlockType, HTMLButtonElement>();
+  private toolButtons = new Map<Tool, HTMLButtonElement>();
   private floorName: HTMLElement;
   private hint: HTMLElement;
 
@@ -28,12 +33,20 @@ export class Palette {
         onclick: () => (store.tool === 'draw' && store.drawType === t ? store.setTool('move') : store.setTool('draw', t)),
       },
         h('span', { class: `block-btn__swatch block-btn__swatch--${t}`, style: `--c:${TYPE_DEFAULTS[t].color}` }),
-        h('span', { text: INFO[t].name }),
+        h('span', { class: 'block-btn__name', text: INFO[t].name }),
         h('kbd', { text: String(i + 1) })) as HTMLButtonElement;
+      b.setAttribute('aria-label', `Draw ${INFO[t].name.toLowerCase()}`);
       this.buttons.set(t, b);
       return b;
     });
+    const tool = (t: Tool, ic: Parameters<typeof icon>[0], label: string) => {
+      const b = h('button', { class: 'tool-btn', title: label, 'aria-label': label, onclick: () => store.setTool(t) }, icon(ic)) as HTMLButtonElement;
+      this.toolButtons.set(t, b);
+      return b;
+    };
     this.el.replaceChildren(
+      h('div', { class: 'palette__tools mobile-only', role: 'toolbar', 'aria-label': 'Transform tools' },
+        tool('move', 'move', 'Move'), tool('scale', 'scale', 'Scale')),
       h('div', { class: 'palette__group', role: 'toolbar', 'aria-label': 'Blocks' },
         h('span', { class: 'palette__label', text: 'Draw' }), ...blocks),
       h('div', { class: 'floor-switch' },
@@ -51,18 +64,26 @@ export class Palette {
       b.classList.toggle('is-active', drawing && store.drawType === t);
       b.setAttribute('aria-pressed', String(drawing && store.drawType === t));
     });
+    this.toolButtons.forEach((b, t) => b.classList.toggle('is-active', store.mode === 'edit' && store.tool === t));
     const floor = store.activeFloor();
     this.floorName.textContent = floor?.name ?? '—';
 
     const keys = (...parts: (string | [string])[]) =>
       parts.map((p) => (Array.isArray(p) ? h('kbd', { text: p[0] }) : document.createTextNode(p)));
     let content: Node[];
-    if (store.mode === 'play') {
+    if (COARSE) {
+      content = keys(
+        store.mode === 'play' ? 'Tap a room for the start, then the destination'
+        : drawing ? (store.drawType === 'kiosk' ? 'Tap a walkway to place a screen · tap Screen again to stop' : `Drag on ${floor?.name ?? 'the floor'} to draw · tap the block again to stop`)
+        : '1 finger orbit · 2 fingers pan, pinch zoom, twist rotate · tap to select');
+    } else if (store.mode === 'play') {
       content = keys('Click a room to set the start, then another for the destination · ', ['Ctrl P'], ' stop');
     } else if (drawing) {
-      content = keys(`Drag on ${floor?.name ?? 'the floor'} to draw a ${INFO[store.drawType].name.toLowerCase()} · `, ['Esc'], ' stop drawing');
+      content = store.drawType === 'kiosk'
+        ? keys('Click a walkway to place a screen · ', ['Esc'], ' stop')
+        : keys(`Drag on ${floor?.name ?? 'the floor'} to draw a ${INFO[store.drawType].name.toLowerCase()} · `, ['Esc'], ' stop drawing');
     } else {
-      content = keys(['Alt'], '+drag orbit · ', ['Right'], '-drag look, +', ['WASD'], ' fly · ', ['Middle'], '-drag pan · ', ['Scroll'], ' zoom · ', ['F'], ' focus');
+      content = keys(['Drag'], ' pan · ', ['Alt'], '+drag orbit · ', ['Right'], '-drag look, +', ['WASD'], ' fly · ', ['Scroll'], ' zoom · ', ['F'], ' focus');
     }
     this.hint.replaceChildren(...content);
   }
