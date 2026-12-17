@@ -26,6 +26,13 @@ export class EditorTools {
   private down: { x: number; y: number; cell: THREE.Vector2 | null; button: number } | null = null;
   private drawing = false;
   private attachedId: string | null = null;
+  /** Several blocks selected: the gizmo moves this pivot and the blocks follow it. */
+  private pivot = new THREE.Object3D();
+  private multi: { ids: string[]; start: THREE.Vector3; origin: Map<string, THREE.Vector3>; bounds: { x0: number; y0: number; x1: number; y1: number } } | null = null;
+  /** Shift held: a drag on the floor draws a selection box instead of panning. */
+  private shift = false;
+  private boxEl: HTMLElement;
+  private box: { x: number; y: number; cell: THREE.Vector2 } | null = null;
 
   constructor(dom: HTMLElement, scene: THREE.Scene, cam: CameraController, view: MapView) {
     this.dom = dom;
@@ -57,7 +64,15 @@ export class EditorTools {
     });
     dom.addEventListener('dblclick', this.onDoubleClick);
     cam.touchOrbit = () => !(store.mode === 'edit' && store.tool === 'draw');
-    cam.mousePan = () => !(store.mode === 'edit' && store.tool === 'draw') && !this.gizmo.axis;
+    cam.mousePan = () => !(store.mode === 'edit' && store.tool === 'draw') && !this.gizmo.axis && !(store.mode === 'edit' && this.shift);
+    const keys = (e: KeyboardEvent) => (this.shift = e.shiftKey);
+    window.addEventListener('keydown', keys);
+    window.addEventListener('keyup', keys);
+    window.addEventListener('blur', () => (this.shift = false));
+    this.boxEl = document.createElement('div');
+    this.boxEl.className = 'select-box';
+    this.boxEl.hidden = true;
+    dom.parentElement?.append(this.boxEl);
     cam.onMultiTouch = () => this.cancel();
   }
 
@@ -75,6 +90,33 @@ export class EditorTools {
   /** Re-attaches the gizmo after selection, tool, mode or map changes. */
   sync() {
     this.gizmo.camera = this.cam.camera;
+    this.multi = null;
+    this.pivot.removeFromParent();
+    const ids = store.selectedIds();
+    if (ids.length > 1) {
+      const usable = store.mode === 'edit' && (store.tool === 'move' || store.tool === 'scale');
+      const blocks = ids.map((id) => store.block(id)!).filter(Boolean);
+      const floor = this.view.floors.get(blocks[0]?.floorId ?? '');
+      if (!usable || !floor) { this.gizmo.detach(); this.attachedId = null; }
+      else {
+        // Pivot at the middle of the selection, on the floor; moving it moves every block.
+        const x0 = Math.min(...blocks.map((b) => b.x)), y0 = Math.min(...blocks.map((b) => b.y));
+        const x1 = Math.max(...blocks.map((b) => b.x + b.w)), y1 = Math.max(...blocks.map((b) => b.y + b.h));
+        this.pivot.position.set(Math.round((x0 + x1) / 2), 0, Math.round((y0 + y1) / 2));
+        floor.group.add(this.pivot);
+        this.multi = {
+          ids, start: this.pivot.position.clone(), bounds: { x0, y0, x1, y1 },
+          origin: new Map(ids.map((id) => [id, this.view.blockMeshes.get(id)?.position.clone() ?? new THREE.Vector3()])),
+        };
+        this.gizmo.attach(this.pivot);
+        this.attachedId = null;
+        this.gizmo.setMode('translate');
+        this.gizmo.showY = false;
+      }
+      if (store.tool !== 'draw' || store.mode !== 'edit') this.preview.visible = false;
+      this.dom.dataset.tool = store.mode === 'play' ? 'play' : store.tool;
+      return;
+    }
     const b = store.selectedBlock();
     const mesh = b && this.view.blockMeshes.get(b.id);
     const usable = store.mode === 'edit' && (store.tool === 'move' || store.tool === 'scale');
@@ -135,6 +177,14 @@ export class EditorTools {
     if (e.button !== 0 || this.cam.wantsPointer(e) || this.gizmo.axis) return;
     const cell = store.mode === 'edit' && store.tool === 'draw' ? this.cellAt(e) : null;
     this.down = { x: e.clientX, y: e.clientY, cell, button: e.button };
+    // Shift-drag on the floor: box select.
+    if (store.mode === 'edit' && store.tool !== 'draw' && e.shiftKey && e.pointerType !== 'touch') {
+      const start = this.cellAt(e, true);
+      if (start) {
+        this.box = { x: e.clientX, y: e.clientY, cell: start };
+        this.dom.setPointerCapture(e.pointerId);
+      }
+    }
     if (cell) {
       this.drawing = true;
       this.dom.setPointerCapture(e.pointerId);
@@ -143,6 +193,13 @@ export class EditorTools {
   };
 
   private onMove = (e: PointerEvent) => {
+    if (this.box) {
+      const r = this.dom.getBoundingClientRect();
+      const x = Math.min(this.box.x, e.clientX) - r.left, y = Math.min(this.box.y, e.clientY) - r.top;
+      Object.assign(this.boxEl.style, { left: `${x + this.dom.offsetLeft}px`, top: `${y + this.dom.offsetTop}px`, width: `${Math.abs(e.clientX - this.box.x)}px`, height: `${Math.abs(e.clientY - this.box.y)}px` });
+      this.boxEl.hidden = Math.hypot(e.clientX - this.box.x, e.clientY - this.box.y) < 4;
+      return;
+    }
     if (this.cam.dragging || this.gizmo.dragging) return;
     if (this.drawing && this.down?.cell) {
       const cell = this.cellAt(e, true);
@@ -167,6 +224,22 @@ export class EditorTools {
   private onUp = (e: PointerEvent) => {
     const down = this.down;
     this.down = null;
+    if (this.box) {
+      const box = this.box;
+      this.box = null;
+      this.boxEl.hidden = true;
+      this.dom.releasePointerCapture(e.pointerId);
+      if (Math.hypot(e.clientX - box.x, e.clientY - box.y) >= 4) {
+        // Every block on the active floor that the cell box touches is added to the selection.
+        const end = this.cellAt(e, true) ?? box.cell;
+        const x0 = Math.min(box.cell.x, end.x), y0 = Math.min(box.cell.y, end.y), x1 = Math.max(box.cell.x, end.x) + 1, y1 = Math.max(box.cell.y, end.y) + 1;
+        const hits = store.blocksOn(store.activeFloorId!)
+          .filter((b) => !store.isHiddenInEditor(b) && b.type !== 'walkway' && b.x < x1 && b.x + b.w > x0 && b.y < y1 && b.y + b.h > y0)
+          .map((b) => b.id);
+        store.select(store.selectionFor([...store.selectedIds(), ...hits]));
+        return;
+      }
+    }
     if (!down) return;
 
     if (this.drawing && down.cell) {
@@ -191,6 +264,14 @@ export class EditorTools {
       return;
     }
     if (store.tool === 'draw') return;
+    // Shift or Ctrl click adds or removes; a plain click on a grouped block selects its group
+    // (Alt-click or a second click picks the block itself).
+    if (id && (e.shiftKey || e.ctrlKey || e.metaKey)) return store.toggleSelect(id);
+    const b = id ? store.block(id) : null;
+    const sel = store.selection;
+    if (b?.groupId && !e.altKey && !(sel?.kind === 'group' && sel.id === b.groupId) && !(sel?.kind === 'block' && sel.id === b.id)) {
+      return store.select({ kind: 'group', id: b.groupId });
+    }
     store.select(id ? { kind: 'block', id } : store.activeFloorId ? { kind: 'floor', id: store.activeFloorId } : null);
   };
 
@@ -202,6 +283,19 @@ export class EditorTools {
 
   // ── Gizmo ────────────────────────────────────────────────
   private onGizmoChange = () => {
+    if (this.multi) {
+      const m = this.multi;
+      const floor = store.floor(store.block(m.ids[0])?.floorId ?? null);
+      if (!floor) return;
+      const dx = THREE.MathUtils.clamp(Math.round(this.pivot.position.x - m.start.x), -m.bounds.x0, floor.gridW - m.bounds.x1);
+      const dz = THREE.MathUtils.clamp(Math.round(this.pivot.position.z - m.start.z), -m.bounds.y0, floor.gridH - m.bounds.y1);
+      this.pivot.position.set(m.start.x + dx, 0, m.start.z + dz);
+      for (const id of m.ids) {
+        const mesh = this.view.blockMeshes.get(id), o = m.origin.get(id);
+        if (mesh && o) { mesh.position.set(o.x + dx, o.y, o.z + dz); this.view.placeLabel(id); }
+      }
+      return;
+    }
     const mesh = this.gizmo.object as THREE.Mesh | undefined;
     const b = store.block(this.attachedId);
     const floor = b && store.floor(b.floorId);
@@ -217,6 +311,12 @@ export class EditorTools {
   };
 
   private onGizmoCommit = () => {
+    if (this.multi) {
+      const m = this.multi;
+      const dx = Math.round(this.pivot.position.x - m.start.x), dz = Math.round(this.pivot.position.z - m.start.z);
+      if (dx || dz) store.moveBlocks(m.ids, dx, dz);
+      return;
+    }
     const mesh = this.gizmo.object as THREE.Mesh | undefined;
     const b = store.block(this.attachedId);
     if (!mesh || !b) return;

@@ -1,9 +1,11 @@
 import { store } from '../core/store.ts';
 import { BLOCK_TYPES } from '../core/types.ts';
 import type { Viewport } from '../scene/viewport.ts';
-import { isTyping } from './dom.ts';
+import { isTyping, toast } from './dom.ts';
 import type { Toolbar } from './toolbar.ts';
 import { togglePanel } from './layout.ts';
+import { runTidy } from './tidyBadge.ts';
+import { SHOW_TYPES } from '../core/store.ts';
 
 /** Unity-like keyboard shortcuts. */
 export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
@@ -45,13 +47,69 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
       if (e.key === 'Escape') store.setMode('edit');
       return;
     }
-    if (ctrl && key === 'd') {
+    const ids = store.selectedIds();
+    const sel = store.selection;
+    const name = () => {
+      if (sel?.kind === 'group') return store.group(sel.id)?.name ?? 'group';
+      if (ids.length > 1) return `${ids.length} blocks`;
+      return store.block(ids[0])?.label || 'block';
+    };
+    if (ctrl && key === 'a') { e.preventDefault(); store.selectAll(); return; }
+    if (ctrl && key === 'd') { e.preventDefault(); store.duplicateBlocks(ids); return; }
+    if (ctrl && key === 'g') {
       e.preventDefault();
-      const b = store.selectedBlock();
-      if (b) store.duplicateBlock(b.id);
+      if (e.shiftKey) {
+        if (sel?.kind === 'group') { const n = name(); store.ungroup(sel.id); toast(`Ungrouped ${n}`); }
+        else if (ids.some((id) => store.block(id)?.groupId)) { store.removeFromGroup(ids); toast('Removed from the group'); }
+      } else if (ids.length && sel?.kind !== 'group') {
+        const g = store.groupSelection(ids);
+        if (g) toast(`Grouped ${ids.length} block${ids.length > 1 ? 's' : ''} as “${g.name}”`);
+      }
+      return;
+    }
+    if (ctrl && (key === 'c' || key === 'v') && !e.altKey) {
+      // Leave text selections and the browser's own copy alone unless a block is involved.
+      if (window.getSelection()?.toString()) return;
+      e.preventDefault();
+      if (key === 'c' && ids.length) {
+        if (e.shiftKey) {
+          const b = store.block(ids[0])!;
+          store.copyProps(b.id);
+          toast(`Copied the properties of ${b.label || 'this block'}`);
+        } else { store.copyBlocks(ids); toast(`Copied ${name()}`); }
+      } else if (key === 'v') {
+        if (e.shiftKey) {
+          if (!ids.length) toast('Select blocks to paste properties onto');
+          else if (!store.propsClip) toast('Nothing copied yet: Ctrl Shift C copies a block\'s properties');
+          else { const n = store.pasteProps(ids); toast(n ? `Pasted properties onto ${n} block${n > 1 ? 's' : ''}` : 'Already the same'); }
+        } else {
+          const pasted = store.pasteBlocks();
+          const what = pasted.length === 1 ? pasted[0].label || 'block' : `${pasted.length} blocks`;
+          toast(pasted.length ? `Pasted ${what} on ${store.activeFloor()?.name ?? 'this floor'}` : 'Nothing copied yet: Ctrl C copies the selected blocks');
+        }
+      }
+      return;
+    }
+    // Arrow keys nudge the selection one cell (Shift: five).
+    if (!ctrl && !e.altKey && ids.length && e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      const step = e.shiftKey ? 5 : 1;
+      const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key as 'ArrowLeft'];
+      if (d) store.moveBlocks(ids, d[0], d[1], 'nudge');
       return;
     }
     if (ctrl || e.altKey) return;
+
+    // Shift 1–6: show or hide a block type while editing (the Show menu).
+    const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
+    if (e.shiftKey && digit && SHOW_TYPES[Number(digit) - 1]) {
+      e.preventDefault();
+      const t = SHOW_TYPES[Number(digit) - 1];
+      store.toggleShow(t.key);
+      toast(`${t.label} ${t.types.every((x) => store.hiddenTypes.has(x)) ? 'hidden' : 'shown'}`);
+      return;
+    }
+    if (key === 't') { e.preventDefault(); runTidy(store.activeFloorId); return; }
 
     if (key === 'q') store.setTool('hand');
     else if (key === 'w') store.setTool('move');
@@ -61,8 +119,7 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
       if (store.tool === 'draw') store.setTool('move');
       else store.select(null);
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
-      const b = store.selectedBlock();
-      if (b) { e.preventDefault(); store.deleteBlock(b.id); }
+      if (ids.length) { e.preventDefault(); store.deleteBlocks(ids); }
     }
   });
 }

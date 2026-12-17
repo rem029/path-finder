@@ -1,6 +1,7 @@
-import { isStartPoint } from './types.ts';
+import { isStartPoint, visitorRole } from './types.ts';
 import type { Block, BlockType, Floor, MapData } from './types.ts';
 import { floorContains } from './shape.ts';
+import { blockCellTest, isPlainBox, trimsTo } from './blockShape.ts';
 import { isConnector } from './types.ts';
 
 export interface RouteOptions {
@@ -16,8 +17,10 @@ export interface RoutePoint {
 
 export type RouteStep =
   | { kind: 'start'; label: string; floorId: string }
-  | { kind: 'walk'; floorId: string; distance: number }
-  | { kind: 'connector'; type: BlockType; label: string; blockId: string; fromFloorId: string; toFloorId: string; up: boolean }
+  /** `along`: a named walkway (with details) that most of this walk follows. */
+  | { kind: 'walk'; floorId: string; distance: number; along?: { label: string; blockId: string } }
+  /** `notice`: the connector's notice, shown as a warning in the directions. */
+  | { kind: 'connector'; type: BlockType; label: string; blockId: string; fromFloorId: string; toFloorId: string; up: boolean; notice?: string }
   | { kind: 'arrive'; label: string; floorId: string };
 
 export interface RouteResult {
@@ -66,20 +69,25 @@ function buildGrids(map: MapData, blocks: Block[]) {
     offset += size;
   });
 
+  // Only cells whose centre is inside the block's drawn outline (round corners, ovals…) count.
   const paint = (b: Block, fn: (g: FloorGrid, i: number) => void) => {
     const g = grids.get(b.floorId);
     if (!g) return;
     const { gridW, gridH } = g.floor;
+    const covers = blockCellTest(b, g.floor);
     for (let y = Math.max(0, b.y); y < Math.min(gridH, b.y + b.h); y++)
-      for (let x = Math.max(0, b.x); x < Math.min(gridW, b.x + b.w); x++) fn(g, y * gridW + x);
+      for (let x = Math.max(0, b.x); x < Math.min(gridW, b.x + b.w); x++) if (covers(x, y)) fn(g, y * gridW + x);
   };
 
   blocks.forEach((b, bi) => {
     // Smooth floor shapes trim walkways at their edge: cells whose centre is off the floor don't count.
-    if (b.type === 'walkway') paint(b, (g, i) => {
-      const x = i % g.floor.gridW, y = Math.floor(i / g.floor.gridW);
-      if (floorContains(g.floor, x + 0.5, y + 0.5)) g.walkable[i] = 1;
-    });
+    if (b.type === 'walkway') {
+      const trim = trimsTo(b, grids.get(b.floorId)?.floor);
+      paint(b, (g, i) => {
+        const x = i % g.floor.gridW, y = Math.floor(i / g.floor.gridW);
+        if (!trim || floorContains(g.floor, x + 0.5, y + 0.5)) g.walkable[i] = 1;
+      });
+    }
     if (isConnector(b.type)) paint(b, (g, i) => { g.walkable[i] = 1; g.connector[i] = bi + 1; });
   });
   blocks.forEach((b) => b.type === 'obstacle' && paint(b, (g, i) => { g.walkable[i] = 0; g.connector[i] = 0; }));
@@ -90,6 +98,21 @@ function buildGrids(map: MapData, blocks: Block[]) {
 function accessCells(b: Block, g: FloorGrid): number[] {
   const { gridW, gridH } = g.floor;
   const out: number[] = [];
+  // Shaped blocks (curved shops…): walkable cells next to the cells the outline covers, not the whole bounding box.
+  if (!isPlainBox(b, g.floor)) {
+    const covers = blockCellTest(b, g.floor);
+    const seen = new Set<number>();
+    for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) {
+      if (!covers(x, y)) continue;
+      for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= gridW || ny >= gridH) continue;
+        const i = ny * gridW + nx;
+        if (g.walkable[i] && !seen.has(i)) { seen.add(i); out.push(g.offset + i); }
+      }
+    }
+    if (out.length) return out;
+  }
   for (let y = b.y - 1; y <= b.y + b.h; y++) {
     for (let x = b.x - 1; x <= b.x + b.w; x++) {
       if (x < 0 || y < 0 || x >= gridW || y >= gridH) continue;
@@ -173,6 +196,7 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
       const gLo = grids.get(lo.floorId)!, gHi = grids.get(hi.floorId)!;
       if (gLo.floor.id === gHi.floor.id) continue;
       if (opts.avoidStairs && (lo.type === 'stairs' || hi.type === 'stairs')) continue;
+      if (lo.closed || hi.closed) continue;
       const levels = gHi.floor.level - gLo.floor.level;
       const cost = LEVEL_COST[lo.type === 'stairs' || hi.type === 'stairs' ? 'stairs' : 'escalator'] * levels;
       const dir = lo.direction;
@@ -264,8 +288,10 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
   }
 
   if (goal < 0) {
+    const closed = blocks.some((b) => b.closed && isConnector(b.type));
     return fail(
-      opts.avoidStairs
+      closed ? 'No route found while some stairs or escalators are closed.'
+      : opts.avoidStairs
         ? 'No step-free route found. Try allowing stairs, or link an escalator.'
         : 'No route found. Check that walkways connect both places and that stairs or escalators are linked.',
     );
@@ -289,6 +315,18 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
   // Steps.
   const cell = map.settings.cellSize;
   const steps: RouteStep[] = [{ kind: 'start', label: from.label || 'Start', floorId: from.floorId }];
+  const named = namedWalkways(map);
+  // Cells walked in the current stretch, counted per named walkway it passes over.
+  let seen = new Map<Block, number>();
+  let cells = 0;
+  const walkStep = (floorId: string, distance: number): RouteStep => {
+    let best: Block | null = null, n = 0;
+    for (const [b, c] of seen) if (c > n) { best = b; n = c; }
+    const step: RouteStep = { kind: 'walk', floorId, distance };
+    // Mention a walkway only when it is a good part of the walk and long enough to notice.
+    if (best && n >= Math.max(4, cells * 0.4)) step.along = { label: best.label, blockId: best.id };
+    return step;
+  };
   let walk = 0;
   let distance = 0;
   let floorChanges = 0;
@@ -296,9 +334,14 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
     const a = points[i - 1], b = points[i];
     if (a.floorId === b.floorId) {
       walk += Math.hypot(b.x - a.x, b.y - a.y) * cell;
+      cells++;
+      const hit = named.get(b.floorId)?.find((w) => b.x >= w.x && b.x < w.x + w.w && b.y >= w.y && b.y < w.y + w.h);
+      if (hit) seen.set(hit, (seen.get(hit) ?? 0) + 1);
       continue;
     }
-    if (walk > 0.01) steps.push({ kind: 'walk', floorId: a.floorId, distance: walk });
+    if (walk > 0.01) steps.push(walkStep(a.floorId, walk));
+    seen = new Map();
+    cells = 0;
     distance += walk;
     walk = 0;
     floorChanges++;
@@ -308,13 +351,24 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
     steps.push({
       kind: 'connector', type: conn?.type ?? 'stairs', label: conn?.label || conn?.type || 'Connector',
       blockId: conn?.id ?? '', fromFloorId: a.floorId, toFloorId: b.floorId, up: gb.floor.level > ga.floor.level,
+      ...(conn?.notice ? { notice: conn.notice } : {}),
     });
   }
-  if (walk > 0.01) steps.push({ kind: 'walk', floorId: points[points.length - 1].floorId, distance: walk });
+  if (walk > 0.01) steps.push(walkStep(points[points.length - 1].floorId, walk));
   distance += walk;
   steps.push({ kind: 'arrive', label: to.label || 'Destination', floorId: to.floorId });
 
   return { found: true, fromId, toId, points: simplify(points), steps, distance, floorChanges };
+}
+
+/** Walkways with a name that visitors can see, per floor: the ones directions mention. */
+function namedWalkways(map: MapData) {
+  const out = new Map<string, Block[]>();
+  for (const b of map.blocks) {
+    if (b.type !== 'walkway' || !b.label.trim() || visitorRole(b) !== 'info') continue;
+    (out.get(b.floorId) ?? out.set(b.floorId, []).get(b.floorId)!).push(b);
+  }
+  return out;
 }
 
 /** Drops points that sit on a straight line between their neighbours (same floor). */
@@ -329,4 +383,49 @@ function simplify(points: RoutePoint[]): RoutePoint[] {
   }
   out.push(points[points.length - 1]);
   return out;
+}
+
+/**
+ * Places on a floor that can't be walked to from its screens, stairs and escalators (or, with none of
+ * those, from the largest walkway area). Uses the same walkable grid and moves as the route finder.
+ */
+export function unreachablePlaces(map: MapData, floorId: string): Block[] {
+  const { grids } = buildGrids(map, map.blocks);
+  const g = grids.get(floorId);
+  if (!g) return [];
+  const { gridW, gridH } = g.floor;
+  const onFloor = map.blocks.filter((b) => b.floorId === floorId);
+  const local = (cells: number[]) => cells.map((c) => c - g.offset);
+
+  // Flood fill with the route finder's 8-way moves (no corner cutting). Returns the area id of each cell.
+  const area = new Int32Array(gridW * gridH).fill(-1);
+  const sizes: number[] = [];
+  for (let start = 0; start < area.length; start++) {
+    if (!g.walkable[start] || area[start] >= 0) continue;
+    const id = sizes.length;
+    let size = 0;
+    const stack = [start];
+    area[start] = id;
+    while (stack.length) {
+      const cur = stack.pop()!;
+      size++;
+      const cx = cur % gridW, cy = Math.floor(cur / gridW);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx, ny = cy + dy;
+        if ((!dx && !dy) || nx < 0 || ny < 0 || nx >= gridW || ny >= gridH) continue;
+        const n = ny * gridW + nx;
+        if (!g.walkable[n] || area[n] >= 0) continue;
+        if (dx && dy && (!g.walkable[cy * gridW + nx] || !g.walkable[ny * gridW + cx])) continue;
+        area[n] = id;
+        stack.push(n);
+      }
+    }
+    sizes.push(size);
+  }
+
+  const sources = onFloor.filter((b) => b.type === 'kiosk' || isConnector(b.type));
+  const reached = new Set<number>();
+  for (const s of sources) for (const c of local(accessCells(s, g))) reached.add(area[c]);
+  if (!reached.size && sizes.length) reached.add(sizes.indexOf(Math.max(...sizes)));
+  return onFloor.filter((b) => visitorRole(b) === 'place' && !local(accessCells(b, g)).some((c) => reached.has(area[c])));
 }

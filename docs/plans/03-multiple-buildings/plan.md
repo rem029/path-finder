@@ -1,0 +1,141 @@
+# 03 · Multiple buildings (everything is a block)
+
+Status: Planned (rewritten 2026-12-17 around a block tree; waiting for answers to the open questions)
+
+## Goal
+
+One map holds a whole property: several buildings, each with its own floors and floor heights, set on a
+site and joined by outdoor paths, bridges or tunnels. Visitors search everything and get one route:
+"Leave Tower A by the North entrance, follow the garden path to the Mall, take the lift to 2F".
+
+The way there: **everything is a block**, nested like frames in Figma. A building is a block, a floor is a
+block, a wall is a block. One base (position, size, shape, height) for all of them, a kind that says what
+the block does, and the optional details from plan 02. Multiple buildings then fall out of the model
+instead of being bolted on.
+
+## The model, in Figma terms
+
+| Figma | Wayfinder | Notes |
+|---|---|---|
+| Page | **Layout** (the map) | The site. Holds buildings and outdoor floors. |
+| Frame | **Block** | Every item. Can hold child blocks. Position is relative to its parent. |
+| Frame inside frame | Building → Floor → blocks | Moving a building moves its floors and everything on them. |
+| Layer properties | **Base**: position, size, turn, shape, height, colour | The same for every kind, always shown in the inspector. |
+| Component props | **Kind** fields | Walkway: walkable. Floor: level, storey height. Stairs: link. |
+| Plugin data | **Details** (plan 02) | Title, description, photos, info rows, link. Optional on any block. |
+
+What gets built:
+
+```
+Layout "Riverside Campus"
+├─ Floor "Site" (ground: garden paths, parking, gates)
+├─ Building "Tower A"           x, y, turn, ground elevation
+│  ├─ Floor "G"  height 5 m     any shape, may be bigger than the building (a podium, a terrace)
+│  │  ├─ Walkway "Lobby"
+│  │  ├─ Wall ×n                hidden when you look from outside
+│  │  ├─ Room "Café Nomad"      + details
+│  │  ├─ Escalator ↔ 1F
+│  │  ├─ Elevator ↔ 1F, 2F
+│  │  └─ Group "Food court"     (plan 01 groups become plain container blocks)
+│  └─ Floor "1F" height 4 m
+└─ Building "Mall"
+```
+
+## Block base and kinds
+
+```ts
+interface Block {
+  id: string;
+  parentId: string | null;     // null = on the layout
+  kind: BlockKind;
+  label: string;
+  // Base, in the parent's space (cells), same for every kind
+  x: number; y: number; w: number; h: number;
+  turn?: number;
+  shape?: BlockShape; radius?: number[]; points?: [number, number][];
+  height: number;              // metres; for a floor this is its storey height
+  color: string;
+  // Kind fields (only the ones the kind uses are set)
+  level?: number;              // floor
+  elevation?: number;          // building: ground level on the site (slopes, sunken courts)
+  linkId?: string | null; direction?: Direction;   // stairs, escalator, elevator, doorway
+  // …plus plan 02 details: slug, categoryId, description, photos, info, url, visitor, notice, closed
+}
+type BlockKind =
+  | 'building' | 'floor' | 'group'                       // containers
+  | 'walkway' | 'room' | 'wall' | 'obstacle'             // on a floor
+  | 'stairs' | 'escalator' | 'elevator' | 'doorway'      // links between floors and grids
+  | 'kiosk' | 'marker';                                  // points
+```
+
+- **Floor**: a block of any shape (replaces `gridW/gridH`, `FloorShape` and "Surface"). Its own storey
+  height, so a 6 m lobby and 3.5 m office floors stack correctly. A floor's base height is the building's
+  elevation plus the heights of the floors below it.
+- **Building**: placement (position, turn, ground elevation) for its floors. No outline of its own; the
+  floors are the outline.
+- **Wall**: a thin, tall block. Blocks routes like an obstacle. Hidden when the camera is outside the
+  building, shown when you are inside or looking at one floor. A "Walls" switch in the Show menu.
+- **Elevator**: like stairs, but one link joins many floors and it is step-free.
+- **Doorway**: a link between grids that are not one above the other: building ↔ site (entrance),
+  building ↔ building (bridge, tunnel).
+- **No textures**: flat colours only, as today.
+
+## Routes
+
+- Still A* over cell grids: **one grid per floor block**, in the floor's own cells. Children are painted
+  onto their floor's grid through their parents' transforms (groups flatten away).
+- Links: stairs, escalators and elevators join floors of one building; doorways join any two grids.
+- The heuristic uses world positions (each grid transformed by its building), so A* points the right
+  way across buildings. New step text: "Leave by…", "Walk 120 m to…", "Enter by…", "Take the lift to 3F".
+
+## Storage
+
+- The map becomes one JSON document: a new `maps.doc` column (add-only). `parseMap` validates the tree:
+  every `parentId` exists, no cycles, kind fields clamped, details as today.
+- Old maps (rows in `floors` and `blocks`) are converted on load by `upgradeMap`: one building, each floor
+  becomes a floor block (rect of its grid, or its smooth shape), each block becomes a child of its floor
+  (or of its group). The old tables are kept and only read.
+- Published snapshots use the same tree; `/v/<map>/<screen>?to=<place>` links keep working.
+
+## Scene and editor
+
+- three.js groups mirror the tree, so nested transforms come for free. Floor stacking per building.
+- Hierarchy is the tree: drag to reparent, collapse buildings and floors. Add building, add floor.
+- Inspector: **Base** (position, size, turn, height) always on top and always visible, then the kind's
+  fields, then Details. The gizmo moves and sizes in the parent's space.
+- Floor focus and dimming work per building; "Whole site" framing.
+
+## Visitors
+
+- Floor picker: building → floor ("Tower A · 3F"), or the site when outside.
+- Search covers every building; results show it ("Café Nomad · Mall · 2F").
+- Walls follow the same rule: hidden from outside, so the map stays readable.
+
+## Build order
+
+Each step ships on its own and keeps every demo working.
+
+1. **Tree model + converter.** `types.ts` tree, `upgradeMap`, `parseMap`, `maps.doc`. A check script
+   converts every demo map and compares routes before and after: they must match.
+2. **Editor and scene on the tree.** Nested groups, hierarchy with reparenting, Base section in the
+   inspector, gizmo in parent space. Plan 01 groups become group blocks. No new kinds yet.
+3. **Buildings and floor heights.** Add building, move/turn it, per-floor storey height, site floor.
+4. **Walls and elevators.** Wall kind with cutaway, elevator kind.
+5. **Doorways across grids.** Entrances and bridges, world heuristic, new step text.
+6. **Visitor page and demo.** Building-aware floor picker and search; demo "Riverside Campus" (two towers
+   and a small mall, a garden path and a skybridge, all made up). `result.md`.
+
+## Open questions
+
+1. **Kinds or stackable modifiers?** Suggest one kind per block (a block is a walkway *or* a shop) with
+   its own fields. Stackable modifiers (a shop that is also walkable) are more flexible but harder to
+   edit and debug.
+2. **How free is nesting?** Suggest fixed rules: layout → building → floor → blocks, groups anywhere
+   below a floor; a floor may also sit on the layout (the site). Fully free nesting (a shop inside a
+   shop) adds little for way finding.
+3. **Walls:** only drawn as blocks, or also a "Walls" switch on a room or floor that puts walls along its
+   outline (with a gap for the door)? The switch saves a lot of drawing.
+4. **Grid:** keep cells for snapping and routes (suggest yes, cell size per map), or free positions in
+   metres with a snap setting?
+5. Outdoor vs indoor walking, covered paths (prefer shade)? Suggest later, not in this plan.
+6. A theme per building, or one per map? Suggest one per map.

@@ -2,11 +2,13 @@ import * as THREE from 'three';
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { maskToRects } from '../core/rects.ts';
-import { shapeOutline } from '../core/shape.ts';
+import { holeRadii, shapeOutline, shapeRadii } from '../core/shape.ts';
+import { blockOutline, isPlainBox, pointInPolygon, polygonArea, trimsTo } from '../core/blockShape.ts';
 import type { FloorShape } from '../core/types.ts';
 import { store } from '../core/store.ts';
+import { gapRects, type WalkwayCheck } from '../core/walkways.ts';
 import type { Block, BlockType, Floor } from '../core/types.ts';
-import { isConnector, isPoint, isStartPoint, logoSrc } from '../core/types.ts';
+import { isConnector, isPoint, isStartPoint, logoSrc, visitorRole } from '../core/types.ts';
 import { blockColor, contrast, mix, themeOf } from '../core/theme.ts';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
@@ -85,9 +87,10 @@ export class MapView {
   readonly floors = new Map<string, FloorObjects>();
   private labels = new Map<string, CSS2DObject>();
   private links = new THREE.Group();
-  private selectedId: string | null = null;
   private hoverId: string | null = null;
   private selectionEdges: THREE.LineSegments;
+  private extraEdges: THREE.LineSegments[] = [];
+  private selectedIds = new Set<string>();
   /** Floor outline colour under the map's theme (the active floor is highlighted in the editor). */
   private outlineColor = '#5a5f6a';
   /** In play mode, floors not on the route are dimmed. */
@@ -107,7 +110,8 @@ export class MapView {
   /** Play mode: the place being looked at, drawn with a thick pulsing outline. */
   private highlightId: string | null = null;
   private highlightMat = new LineMaterial({ color: 0x4c9bff, linewidth: 3.5, depthTest: false, transparent: true });
-  private highlightEdges = new LineSegments2(new LineSegmentsGeometry().fromEdgesGeometry(UNIT_EDGES), this.highlightMat);
+  private unitHighlightGeo = new LineSegmentsGeometry().fromEdgesGeometry(UNIT_EDGES);
+  private highlightEdges = new LineSegments2(this.unitHighlightGeo, this.highlightMat);
 
   setResolution(w: number, h: number) {
     this.highlightMat.resolution.set(w, h);
@@ -120,6 +124,9 @@ export class MapView {
     this.highlightEdges.removeFromParent();
     this.labels.forEach((l, bid) => l.element.classList.toggle('is-highlight', bid === id));
     const mesh = id ? this.blockMeshes.get(id) : null;
+    if (this.highlightEdges.geometry !== this.unitHighlightGeo) this.highlightEdges.geometry.dispose();
+    const edges = mesh?.userData.edges as THREE.EdgesGeometry | undefined;
+    this.highlightEdges.geometry = edges ? new LineSegmentsGeometry().fromEdgesGeometry(edges) : this.unitHighlightGeo;
     if (mesh) mesh.add(this.highlightEdges);
     this.applyStyles();
   }
@@ -192,6 +199,26 @@ export class MapView {
     this.selectionEdges.renderOrder = 10;
   }
 
+  /** Tidy walkways preview: bare cells in the accent colour, walkway under blocks in red, drawn on top. */
+  private walkwayPreview = new THREE.Group();
+  showWalkwayPreview(floorId: string | null, check: WalkwayCheck | null) {
+    this.walkwayPreview.children.forEach((m) => (m as THREE.Mesh).geometry.dispose());
+    this.walkwayPreview.clear();
+    this.walkwayPreview.removeFromParent();
+    const f = floorId ? this.floors.get(floorId) : null;
+    if (!f || !check) return;
+    const layer = (rects: { x: number; y: number; w: number; h: number }[], color: number) => {
+      if (!rects.length) return;
+      const geo = mergeGeometries(rects.map((r) => new THREE.PlaneGeometry(r.w, r.h).rotateX(-Math.PI / 2).translate(r.x + r.w / 2, 0.06, r.y + r.h / 2)));
+      const mesh = new THREE.Mesh(geo, PREVIEW_MATS[color] ??= new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, depthTest: false }));
+      mesh.renderOrder = 10;
+      this.walkwayPreview.add(mesh);
+    };
+    layer(gapRects(check), 0x4c9bff);
+    layer(check.cuts.flatMap((c) => c.cells), 0xf0605d);
+    f.group.add(this.walkwayPreview);
+  }
+
   elevation(floorId: string) {
     const f = store.floor(floorId);
     return f ? store.floorElevation(f) : 0;
@@ -213,12 +240,17 @@ export class MapView {
     this.highlightId = null;
     this.setHighlight(hl && this.blockMeshes.has(hl) ? hl : null);
     this.applyStyles();
-    this.setSelected(this.selectedId);
+    this.setSelected([...this.selectedIds]);
   }
 
   private disposeAll() {
     this.selectionEdges.removeFromParent();
-    this.blockMeshes.forEach((m) => (m.material as THREE.Material).dispose());
+    this.extraEdges.forEach((e) => e.removeFromParent());
+    this.extraEdges = [];
+    this.blockMeshes.forEach((m) => {
+      (m.material as THREE.Material).dispose();
+      if (m.userData.edges) { m.geometry.dispose(); (m.userData.edges as THREE.BufferGeometry).dispose(); }
+    });
     this.floors.forEach((f) => {
       f.grid.geometry.dispose();
       f.slab.geometry.dispose();
@@ -284,9 +316,12 @@ export class MapView {
       roughness: flat ? 1 : 0.75,
       metalness: 0,
     });
+    const floorData = store.floor(b.floorId);
+    const shaped = !isPoint(b.type) && !isPlainBox(b, floorData) ? shapedBlock(b, floorData) : null;
     if (isConnector(b.type)) {
       const tex = pattern(b.type).clone();
-      tex.repeat.set(b.w, b.h);
+      // Extruded shapes carry UVs in cells already; the unit box needs the repeat.
+      if (shaped) tex.repeat.set(1, 1); else tex.repeat.set(b.w, b.h);
       tex.needsUpdate = true;
       mat.map = tex;
     }
@@ -294,15 +329,15 @@ export class MapView {
       mat.emissive.set(b.color);
       mat.emissiveIntensity = 0.25;
     }
-    // On shaped floors, walkways are trimmed exactly at the outline (and the hole).
+    // On shaped floors, walkways are trimmed exactly at the outline and the hole (unless switched off: a bridge).
     const fshape = store.floor(b.floorId)?.shape;
-    if (flat && fshape && fshape.kind !== 'grid') clipToShape(mat, fshape);
-    const mesh = new THREE.Mesh(b.type === 'kiosk' ? KIOSK_BOX : b.type === 'marker' ? MARKER_PIN : UNIT_BOX, mat);
+    if (flat && fshape && trimsTo(b, floorData)) clipToShape(mat, fshape);
+    const mesh = new THREE.Mesh(b.type === 'kiosk' ? KIOSK_BOX : b.type === 'marker' ? MARKER_PIN : shaped?.geometry ?? UNIT_BOX, mat);
     mesh.position.set(b.x, flat ? 0.004 : 0, b.y);
     mesh.scale.set(b.w, b.height, b.h);
     mesh.castShadow = !flat;
     mesh.receiveShadow = true;
-    mesh.userData = { blockId: b.id, floorId: b.floorId };
+    mesh.userData = { blockId: b.id, floorId: b.floorId, edges: shaped?.edges, center: shaped?.center };
     floor.group.add(mesh);
     this.blockMeshes.set(b.id, mesh);
 
@@ -330,7 +365,8 @@ export class MapView {
     const mesh = this.blockMeshes.get(blockId);
     const label = this.labels.get(blockId);
     if (!mesh || !label) return;
-    label.position.set(mesh.position.x + mesh.scale.x / 2, mesh.scale.y + 0.25, mesh.position.z + mesh.scale.z / 2);
+    const [cu, cv] = (mesh.userData.center as [number, number] | undefined) ?? [0.5, 0.5];
+    label.position.set(mesh.position.x + mesh.scale.x * cu, mesh.scale.y + 0.25, mesh.position.z + mesh.scale.z * cv);
   }
 
   private buildLinks() {
@@ -377,6 +413,8 @@ export class MapView {
       this.fade(f.outline.material as THREE.Material, dim ? 0.3 : 1, false);
       f.group.children.forEach((child) => {
         if (child instanceof THREE.Mesh && child.userData.blockId) {
+          const blk = store.block(child.userData.blockId);
+          child.visible = !(blk && store.isHiddenInEditor(blk));
           this.fade(child.material as THREE.Material, dim ? DIM_OPACITY : 1);
           child.castShadow = !dim && child.scale.y > 0.1;
         }
@@ -390,13 +428,13 @@ export class MapView {
       const routeDim = !editing && !!b && !!this.routeFloors && !this.routeFloors.has(b.floorId);
       const offRoute = !editing && !!this.routeLabels && !this.routeLabels.has(id);
       // Always kept: what explains what you're looking at (route, selection, highlight, "You are here").
-      const keep = id === this.highlightId || (editing ? id === this.selectedId
+      const keep = id === this.highlightId || (editing ? this.selectedIds.has(id)
         : (!!this.routeLabels && this.routeLabels.has(id)) || (!!b && b.type === 'kiosk' && b.label.startsWith('You are here')));
       const byMode = this.labelMode === 'all' || (this.labelMode === 'floor' && b?.floorId === current);
       // Visitors don't need the names of other screens; their own shows as "You are here".
       const otherScreen = !editing && b?.type === 'kiosk' && !keep;
       const faded = !!b && this.isUnfocused(b.floorId) && !keep;
-      label.visible = !!b && !routeDim && !offRoute && !otherScreen && !faded && !!store.floor(b.floorId)?.visible && (byMode || keep);
+      label.visible = !!b && !store.isHiddenInEditor(b) && !routeDim && !offRoute && !otherScreen && !faded && !!store.floor(b.floorId)?.visible && (byMode || keep);
     }
     this.links.children.forEach((line) => {
       const [a, b] = line.userData.floors as string[];
@@ -411,7 +449,7 @@ export class MapView {
   cullLabels(obstacles: DOMRect[]) {
     const rank = (id: string) => {
       const b = store.block(id);
-      if (id === this.highlightId || id === this.selectedId) return 0;
+      if (id === this.highlightId || this.selectedIds.has(id)) return 0;
       if (this.routeLabels?.has(id) || (b?.type === 'kiosk' && b.label.startsWith('You are here'))) return 1;
       if (b?.type === 'room') return 2;
       if (b?.type === 'marker') return 3;
@@ -433,13 +471,24 @@ export class MapView {
     }
   }
 
-  setSelected(id: string | null) {
-    this.selectedId = id;
+  /** Outlines every selected block (one, several, or a group's). */
+  setSelected(ids: string[]) {
+    this.selectedIds = new Set(ids);
     this.selectionEdges.removeFromParent();
-    this.labels.forEach((l, bid) => l.element.classList.toggle('is-selected', bid === id));
-    if (!this.showLabels) this.applyStyles(); // the selected block keeps its label while labels are off
-    const mesh = id ? this.blockMeshes.get(id) : null;
-    if (mesh) mesh.add(this.selectionEdges);
+    this.extraEdges.forEach((e) => e.removeFromParent());
+    this.extraEdges = [];
+    this.labels.forEach((l, bid) => l.element.classList.toggle('is-selected', this.selectedIds.has(bid)));
+    this.applyStyles(); // selected blocks keep their labels while labels are off
+    ids.forEach((id, i) => {
+      const mesh = this.blockMeshes.get(id);
+      if (!mesh) return;
+      const geo = (mesh.userData.edges as THREE.EdgesGeometry | undefined) ?? UNIT_EDGES;
+      const line = i === 0 ? this.selectionEdges : new THREE.LineSegments(geo, this.selectionEdges.material);
+      line.geometry = geo;
+      line.renderOrder = 10;
+      mesh.add(line);
+      if (i > 0) this.extraEdges.push(line);
+    });
   }
 
   setHover(id: string | null) {
@@ -473,19 +522,24 @@ export class MapView {
     return box;
   }
 
-  /** Meshes that can be clicked: active-floor blocks while editing, rooms on any visible floor in play mode. */
+  /**
+   * Meshes that can be clicked: active-floor blocks while editing. In play mode, places and screens on any
+   * visible floor; visitors can also tap blocks that carry details (a named walkway, a fountain…).
+   */
   pickables(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
     this.blockMeshes.forEach((mesh) => {
       const b = store.block(mesh.userData.blockId);
-      if (!b || !store.floor(b.floorId)?.visible) return;
-      if (store.mode === 'edit' ? b.floorId === store.activeFloorId : isStartPoint(b.type)) out.push(mesh);
+      if (!b || !store.floor(b.floorId)?.visible || store.isHiddenInEditor(b)) return;
+      const tappable = visitorRole(b) !== 'none' && (store.readOnly || isStartPoint(b.type));
+      if (store.mode === 'edit' ? b.floorId === store.activeFloorId : tappable) out.push(mesh);
     });
     return out;
   }
 }
 
 const DIM_OPACITY = 0.2;
+const PREVIEW_MATS: Record<number, THREE.MeshBasicMaterial> = {};
 const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 function setOpacity(mat: THREE.Material, opacity: number) {
@@ -537,19 +591,60 @@ function shapeEdges(s: FloorShape): THREE.BufferGeometry {
   return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
 }
 
+/**
+ * Extruded geometry for a shaped block (rounded corners, oval, trimmed to the floor…). It is built
+ * in cells, then normalised to the unit cube so the mesh keeps the usual scale of (w, height, h)
+ * that the move and scale tools rely on.
+ */
+function shapedBlock(b: Block, floor: Floor | null | undefined) {
+  const { outer, holes } = blockOutline(b, floor);
+  const ring = (pts: [number, number][]) => {
+    const local = pts.map(([x, y]) => new THREE.Vector2(x - b.x, y - b.y));
+    return polygonArea(pts) < 0 ? local.reverse() : local;
+  };
+  const shape = new THREE.Shape(ring(outer));
+  for (const hole of holes) shape.holes.push(new THREE.Path(ring(hole).reverse()));
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments: 1 })
+    .rotateX(Math.PI / 2)
+    .scale(1 / b.w, 1, 1 / b.h);
+  // rotateX(+90°) maps the extrusion to y ∈ [0, -1]: lift it back onto the floor.
+  geometry.translate(0, 1, 0);
+  return { geometry, edges: new THREE.EdgesGeometry(geometry, 25), center: labelPoint(outer, b) };
+}
+
+/** A point well inside the outline (as fractions of the block), for its label: the centroid, else the inside cell centre nearest to it. */
+function labelPoint(pts: [number, number][], b: Block): [number, number] {
+  let a = 0, cx = 0, cy = 0;
+  pts.forEach((p, i) => {
+    const q = pts[(i + 1) % pts.length];
+    const k = p[0] * q[1] - q[0] * p[1];
+    a += k; cx += (p[0] + q[0]) * k; cy += (p[1] + q[1]) * k;
+  });
+  if (Math.abs(a) < 1e-6) return [0.5, 0.5];
+  let x = cx / (3 * a), y = cy / (3 * a);
+  if (!pointInPolygon(pts, x, y)) {
+    let best = Infinity;
+    for (let j = 0; j < b.h; j++) for (let i = 0; i < b.w; i++) {
+      const px = b.x + i + 0.5, py = b.y + j + 0.5, d = Math.hypot(px - x, py - y);
+      if (d < best && pointInPolygon(pts, px, py)) { best = d; x = px; y = py; }
+    }
+  }
+  return [(x - b.x) / b.w, (y - b.y) / b.h];
+}
+
 /** Discards fragments outside the floor shape (same maths as shape.ts), for walkways and grid lines. */
 function clipToShape(mat: THREE.Material, s: FloorShape) {
-  const holeR = s.radius * Math.min(s.holeW / s.w, s.holeH / s.h) || 0;
+  const holeR = holeRadii(s);
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
       uClipC: { value: new THREE.Vector2(s.cx, s.cy) },
       uClipSize: { value: new THREE.Vector2(s.w, s.h) },
       uClipRot: { value: (s.rotation * Math.PI) / 180 },
-      uClipRad: { value: s.radius },
+      uClipRad: { value: new THREE.Vector4(...shapeRadii(s)) },
       uClipKind: { value: s.kind === 'oval' ? 0 : 1 },
       uClipHole: { value: new THREE.Vector2(s.holeW, s.holeH) },
       uClipHoleOff: { value: new THREE.Vector2(s.holeX, s.holeY) },
-      uClipHoleRad: { value: holeR },
+      uClipHoleRad: { value: new THREE.Vector4(...holeR) },
     });
     shader.vertexShader = shader.vertexShader
       .replace('void main() {', 'varying vec2 vClipPlan;\nvoid main() {')
@@ -557,12 +652,15 @@ function clipToShape(mat: THREE.Material, s: FloorShape) {
     shader.fragmentShader = shader.fragmentShader.replace('void main() {', `
 varying vec2 vClipPlan;
 uniform vec2 uClipC, uClipSize, uClipHole, uClipHoleOff;
-uniform float uClipRot, uClipRad, uClipHoleRad;
+uniform float uClipRot;
+uniform vec4 uClipRad, uClipHoleRad;
 uniform int uClipKind;
-float clipTest(vec2 q, vec2 size, float rad) {
+float clipTest(vec2 q, vec2 size, vec4 rad) {
   if (size.x <= 0.0 || size.y <= 0.0) return 1.0;
   if (uClipKind == 0) { vec2 e = q / (size * 0.5); return dot(e, e) - 1.0; }
-  float r = min(rad, min(size.x, size.y) * 0.5);
+  // Corner radius for q's quarter: x top-left, y top-right, z bottom-right, w bottom-left.
+  float cr = q.x < 0.0 ? (q.y < 0.0 ? rad.x : rad.w) : (q.y < 0.0 ? rad.y : rad.z);
+  float r = max(0.0, min(cr, min(size.x, size.y) * 0.5));
   vec2 d = abs(q) - (size * 0.5 - r);
   return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
 }

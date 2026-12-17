@@ -17,11 +17,22 @@ function toLocal(s: FloorShape, px: number, py: number) {
   return { u: dx * Math.cos(t) + dy * Math.sin(t), v: -dx * Math.sin(t) + dy * Math.cos(t) };
 }
 
+export type Radii = [number, number, number, number];
+/** Corner radii of the outline: top-left, top-right, bottom-right, bottom-left. */
+export const shapeRadii = (s: FloorShape): Radii => s.radii ?? [s.radius, s.radius, s.radius, s.radius];
+/** The hole's corners follow the outline's, scaled with its size. */
+export const holeRadii = (s: FloorShape): Radii => {
+  const k = Math.min(s.holeW / s.w, s.holeH / s.h) || 0;
+  return shapeRadii(s).map((r) => r * k) as Radii;
+};
+/** Radius of the corner whose quarter (u, v) is in. */
+export const cornerRadius = (r: Radii, u: number, v: number) => (u < 0 ? (v < 0 ? r[0] : r[3]) : v < 0 ? r[1] : r[2]);
+
 /** Signed-distance-like test for one outline (outer or hole) in local coordinates; ≤ 0 is inside. */
-function outlineTest(kind: FloorShape['kind'], u: number, v: number, w: number, h: number, radius: number) {
+export function outlineTest(kind: FloorShape['kind'], u: number, v: number, w: number, h: number, radii: Radii) {
   if (w <= 0 || h <= 0) return 1;
   if (kind === 'oval') return (u / (w / 2)) ** 2 + (v / (h / 2)) ** 2 - 1;
-  const r = Math.min(radius, w / 2, h / 2);
+  const r = Math.max(0, Math.min(cornerRadius(radii, u, v), w / 2, h / 2));
   const qx = Math.abs(u) - (w / 2 - r), qy = Math.abs(v) - (h / 2 - r);
   return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
 }
@@ -29,10 +40,9 @@ function outlineTest(kind: FloorShape['kind'], u: number, v: number, w: number, 
 /** Is plan point (px, py) on the floor (inside the outline and outside the hole)? */
 export function shapeContains(s: FloorShape, px: number, py: number) {
   const { u, v } = toLocal(s, px, py);
-  if (outlineTest(s.kind, u, v, s.w, s.h, s.radius) > 0) return false;
+  if (outlineTest(s.kind, u, v, s.w, s.h, shapeRadii(s)) > 0) return false;
   if (s.holeW > 0 && s.holeH > 0) {
-    const holeR = s.radius * Math.min(s.holeW / s.w, s.holeH / s.h);
-    if (outlineTest(s.kind, u - s.holeX, v - s.holeY, s.holeW, s.holeH, holeR) < 0) return false;
+    if (outlineTest(s.kind, u - s.holeX, v - s.holeY, s.holeW, s.holeH, holeRadii(s)) < 0) return false;
   }
   return true;
 }
@@ -49,7 +59,7 @@ export const cellTouchesFloor = (f: Floor, x: number, y: number) =>
 export function shapeOutline(s: FloorShape, segments = 160): { outer: [number, number][]; hole: [number, number][] | null } {
   const t = (s.rotation * Math.PI) / 180;
   const toPlan = (u: number, v: number): [number, number] => [s.cx + u * Math.cos(t) - v * Math.sin(t), s.cy + u * Math.sin(t) + v * Math.cos(t)];
-  const loop = (w: number, h: number, r: number, ox: number, oy: number) => {
+  const loop = (w: number, h: number, r: Radii, ox: number, oy: number) => {
     const pts: [number, number][] = [];
     if (s.kind === 'oval') {
       for (let i = 0; i < segments; i++) {
@@ -58,10 +68,14 @@ export function shapeOutline(s: FloorShape, segments = 160): { outer: [number, n
       }
       return pts;
     }
-    const rr = Math.min(r, w / 2, h / 2);
-    const corners: [number, number, number][] = [[w / 2 - rr, h / 2 - rr, 0], [-w / 2 + rr, h / 2 - rr, 90], [-w / 2 + rr, -h / 2 + rr, 180], [w / 2 - rr, -h / 2 + rr, 270]];
-    const steps = rr > 0 ? 12 : 0;
-    for (const [x, y, a0] of corners) {
+    const c = (k: number) => Math.max(0, Math.min(r[k], w / 2, h / 2));
+    // Bottom-right, bottom-left, top-left, top-right (plan y runs down).
+    const corners: [number, number, number, number][] = [
+      [w / 2 - c(2), h / 2 - c(2), 0, c(2)], [-w / 2 + c(3), h / 2 - c(3), 90, c(3)],
+      [-w / 2 + c(0), -h / 2 + c(0), 180, c(0)], [w / 2 - c(1), -h / 2 + c(1), 270, c(1)],
+    ];
+    for (const [x, y, a0, rr] of corners) {
+      const steps = rr > 0 ? Math.max(6, Math.ceil(rr * 3)) : 0;
       for (let i = 0; i <= steps; i++) {
         const a = ((a0 + (90 * i) / Math.max(1, steps)) * Math.PI) / 180;
         pts.push(toPlan(ox + x + rr * Math.cos(a), oy + y + rr * Math.sin(a)));
@@ -69,9 +83,9 @@ export function shapeOutline(s: FloorShape, segments = 160): { outer: [number, n
     }
     return pts;
   };
-  const outer = loop(s.w, s.h, s.radius, 0, 0);
+  const outer = loop(s.w, s.h, shapeRadii(s), 0, 0);
   const hole = s.holeW > 0 && s.holeH > 0
-    ? loop(s.holeW, s.holeH, s.radius * Math.min(s.holeW / s.w, s.holeH / s.h), s.holeX, s.holeY)
+    ? loop(s.holeW, s.holeH, holeRadii(s), s.holeX, s.holeY)
     : null;
   return { outer, hole };
 }

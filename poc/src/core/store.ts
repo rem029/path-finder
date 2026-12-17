@@ -1,15 +1,24 @@
 import { api } from './api.ts';
 import { Emitter } from './emitter.ts';
 import type { RouteResult } from './pathfinder.ts';
-import type { Block, BlockType, Floor, MapData } from './types.ts';
-import { TYPE_DEFAULTS, isConnector } from './types.ts';
-import { cellTouchesFloor } from './shape.ts';
-import { maskToRects } from './rects.ts';
+import type { Block, BlockGroup, BlockType, Floor, MapData } from './types.ts';
+import { TYPE_DEFAULTS, isConnector, isPoint } from './types.ts';
+import { checkWalkways, gapRects, type WalkwayCheck } from './walkways.ts';
+import { unreachablePlaces } from './pathfinder.ts';
+import type { PickableShape } from './blockShape.ts';
+import { ringShops, type RingOptions } from './ring.ts';
 
 export type Tool = 'hand' | 'move' | 'scale' | 'draw';
 export type Mode = 'edit' | 'play';
 export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error';
-export type Selection = { kind: 'block' | 'floor'; id: string } | null;
+/** One block, several blocks (same floor), a group (acts like its blocks), or a floor. */
+export type Selection =
+  | { kind: 'block'; id: string }
+  | { kind: 'blocks'; ids: string[] }
+  | { kind: 'group'; id: string }
+  | { kind: 'floor'; id: string }
+  | null;
+export type FocusTarget = { kind: 'block' | 'floor'; id: string } | { kind: 'blocks'; ids: string[] };
 
 type Events = {
   map: { structural: boolean };
@@ -20,12 +29,60 @@ type Events = {
   save: SaveStatus;
   route: RouteResult | null;
   history: void;
-  focus: { kind: 'block' | 'floor'; id: string };
+  focus: FocusTarget;
   publish: string | null;
   here: string | null;
   highlight: string | null;
   focusFloor: string | null;
+  clipboard: void;
+  /** The Show filter changed (block types hidden in the editor). */
+  view: void;
 };
+
+/** Show filter: block types that can be hidden while editing, as one switch each. */
+export const SHOW_TYPES: { key: string; label: string; types: BlockType[] }[] = [
+  { key: 'walkway', label: 'Walkways', types: ['walkway'] },
+  { key: 'room', label: 'Rooms', types: ['room'] },
+  { key: 'obstacle', label: 'Obstacles', types: ['obstacle'] },
+  { key: 'connector', label: 'Stairs & escalators', types: ['stairs', 'escalator'] },
+  { key: 'kiosk', label: 'Screens', types: ['kiosk'] },
+  { key: 'marker', label: 'Markers', types: ['marker'] },
+];
+const HIDDEN_TYPES = 'wayfinder:hidden-types';
+
+/** What Tidy walkways did, for the toast. */
+export interface TidyResult {
+  /** Gap cells filled, and the walkway blocks added for them. */
+  filled: number;
+  added: number;
+  /** Walkways cut back (or removed when nothing was left). */
+  cut: number;
+  /** Walkways with a drawn outline that overlap but were left alone. */
+  skipped: Block[];
+  /** Places on the floor that still can't be walked to. */
+  unreachable: Block[];
+}
+
+/** What Ctrl C / Ctrl Shift C keep: a whole block, or only its look. Saved per browser so it works across maps. */
+interface BlockClip { mapId: string; blocks: Block[]; categories: (string | null)[]; group: { name: string } | null }
+interface PropsClip { mapId: string; category: string | null; props: Partial<Block>; from: string; details?: boolean }
+const CLIP_BLOCK = 'wayfinder:clip-block';
+const CLIP_PROPS = 'wayfinder:clip-props';
+const readClip = <T,>(key: string): T | null => {
+  try { return JSON.parse(localStorage.getItem(key) ?? 'null') as T | null; } catch { return null; }
+};
+/** Properties copied by "Copy properties": the look and outline, not the name, place or size. */
+const PROP_KEYS = ['color', 'height', 'shape', 'radius', 'turn', 'fit', 'points', 'categoryId'] as const;
+/** Added by "Copy with details": what visitors read on the card (not the name or link name). */
+const DETAIL_KEYS = ['brand', 'description', 'imageId', 'logo', 'photos', 'info', 'url', 'visitor', 'notice'] as const;
+const EMPTY_DETAILS: Partial<Block> = { brand: '', description: '', imageId: null, logo: null, photos: [], info: undefined, url: null, visitor: undefined, notice: undefined };
+
+/** Drops groups that no longer hold any block. */
+function pruneGroups(m: MapData) {
+  if (!m.settings.groups?.length) return;
+  const used = new Set(m.blocks.map((b) => b.groupId).filter(Boolean));
+  m.settings.groups = m.settings.groups.filter((g) => used.has(g.id));
+}
 
 const HISTORY_LIMIT = 100;
 const COALESCE_MS = 800;
@@ -38,6 +95,8 @@ class Store extends Emitter<Events> {
   selection: Selection = null;
   tool: Tool = 'move';
   drawType: BlockType = 'room';
+  /** Outline given to newly drawn blocks. */
+  drawShape: PickableShape = 'rect';
   mode: Mode = 'edit';
   saveStatus: SaveStatus = 'saved';
   saveError = '';
@@ -46,6 +105,8 @@ class Store extends Emitter<Events> {
   readOnly = false;
   /** Public id of the loaded map's visitor snapshot, if published. */
   publishId: string | null = null;
+  /** Show filter (editor only, saved per browser): block types not drawn or pickable while editing. */
+  hiddenTypes = new Set<BlockType>(readClip<BlockType[]>(HIDDEN_TYPES) ?? []);
 
   private undoStack: string[] = [];
   private redoStack: string[] = [];
@@ -87,8 +148,33 @@ class Store extends Emitter<Events> {
   activeFloor() {
     return this.floor(this.activeFloorId);
   }
+  /** The one selected block (null when none, several, or a group is selected). */
   selectedBlock(): Block | null {
     return this.selection?.kind === 'block' ? this.block(this.selection.id) : null;
+  }
+  /** Every selected block: one, several, or a group's. */
+  selectedIds(): string[] {
+    const s = this.selection;
+    if (!s) return [];
+    if (s.kind === 'block') return this.block(s.id) ? [s.id] : [];
+    if (s.kind === 'blocks') return s.ids.filter((id) => this.block(id));
+    if (s.kind === 'group') return this.groupBlocks(s.id).map((b) => b.id);
+    return [];
+  }
+  selectedBlocks(): Block[] {
+    return this.selectedIds().map((id) => this.block(id)!).filter(Boolean);
+  }
+  /** Selection for a list of block ids: none, one or several. */
+  selectionFor(ids: string[]): Selection {
+    const live = [...new Set(ids)].filter((id) => this.block(id));
+    return live.length === 0 ? null : live.length === 1 ? { kind: 'block', id: live[0] } : { kind: 'blocks', ids: live };
+  }
+  private selectionValid(s: Selection) {
+    if (!s) return true;
+    if (s.kind === 'floor') return !!this.floor(s.id);
+    if (s.kind === 'group') return !!this.group(s.id) && this.groupBlocks(s.id).length > 0;
+    if (s.kind === 'block') return !!this.block(s.id);
+    return s.ids.some((id) => this.block(id));
   }
   linkedBlocks(block: Block): Block[] {
     if (!block.linkId || !this.map) return [];
@@ -141,9 +227,7 @@ class Store extends Emitter<Events> {
     to.push(JSON.stringify(this.map));
     this.map = JSON.parse(from.pop()!);
     this.lastCoalesce = null;
-    if (this.selection && !(this.selection.kind === 'block' ? this.block(this.selection.id) : this.floor(this.selection.id))) {
-      this.select(null);
-    }
+    if (!this.selectionValid(this.selection)) this.select(this.selection?.kind === 'blocks' ? this.selectionFor(this.selection.ids) : null);
     if (!this.floor(this.activeFloorId)) this.setActiveFloor(this.sortedFloors()[0]?.id ?? null);
     this.afterChange(true);
   }
@@ -180,21 +264,42 @@ class Store extends Emitter<Events> {
 
   // ── Editor state ─────────────────────────────────────────
   select(sel: Selection) {
-    if (sel?.kind === 'block') {
-      const b = this.block(sel.id);
-      if (b && b.floorId !== this.activeFloorId) this.setActiveFloor(b.floorId);
+    const floorOf = !sel ? null
+      : sel.kind === 'floor' ? sel.id
+      : sel.kind === 'block' ? this.block(sel.id)?.floorId
+      : sel.kind === 'group' ? this.group(sel.id)?.floorId
+      : this.block(sel.ids[0])?.floorId;
+    if (floorOf && floorOf !== this.activeFloorId) {
+      this.selection = null; // switching floors must not drop the new selection
+      this.setActiveFloor(floorOf);
     }
-    if (sel?.kind === 'floor' && sel.id !== this.activeFloorId) this.setActiveFloor(sel.id);
-    if (sel?.kind === this.selection?.kind && sel?.id === this.selection?.id) return;
+    if (JSON.stringify(sel) === JSON.stringify(this.selection)) return;
     this.selection = sel;
     this.emit('selection', sel);
+  }
+
+  /** Shift/Ctrl-click: adds or removes a block (a block on another floor starts a new selection). */
+  toggleSelect(id: string) {
+    const b = this.block(id);
+    if (!b) return;
+    const cur = this.selectedBlocks();
+    if (cur.length && cur[0].floorId !== b.floorId) return this.select({ kind: 'block', id });
+    const ids = cur.map((x) => x.id);
+    this.select(this.selectionFor(ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+  }
+
+  /** Ctrl A: every block on the active floor (not those in groups hidden in the editor). */
+  selectAll() {
+    if (!this.activeFloorId) return;
+    this.select(this.selectionFor(this.blocksOn(this.activeFloorId).filter((b) => !this.isHiddenInEditor(b)).map((b) => b.id)));
   }
 
   setActiveFloor(id: string | null) {
     if (id === this.activeFloorId) return;
     this.activeFloorId = id;
-    const b = this.selectedBlock();
-    if (b && b.floorId !== id) {
+    const b = this.selectedBlocks()[0];
+    const g = this.selection?.kind === 'group' ? this.group(this.selection.id) : null;
+    if ((b && b.floorId !== id) || (g && g.floorId !== id)) {
       this.selection = null;
       this.emit('selection', null);
     }
@@ -206,6 +311,11 @@ class Store extends Emitter<Events> {
     const i = floors.findIndex((f) => f.id === this.activeFloorId);
     const next = floors[i + dir];
     if (next) this.select({ kind: 'floor', id: next.id });
+  }
+
+  setDrawShape(shape: PickableShape) {
+    this.drawShape = shape;
+    this.emit('tool', this.tool);
   }
 
   setTool(tool: Tool, drawType?: BlockType) {
@@ -263,6 +373,10 @@ class Store extends Emitter<Events> {
   focus(kind: 'block' | 'floor', id: string) {
     this.emit('focus', { kind, id });
   }
+  focusBlocks(ids: string[]) {
+    if (ids.length === 1) this.focus('block', ids[0]);
+    else if (ids.length) this.emit('focus', { kind: 'blocks', ids });
+  }
 
   // ── Domain actions ───────────────────────────────────────
   addBlock(type: BlockType, floorId: string, x: number, y: number, w: number, h: number): Block {
@@ -273,7 +387,12 @@ class Store extends Emitter<Events> {
       height: d.height, color: d.color,
       label: type === 'walkway' ? '' : `${d.label} ${count}`,
       linkId: null, direction: 'both',
+      ...(this.drawShape !== 'rect' && !isPoint(type) ? { shape: this.drawShape } : {}),
     };
+    if (this.hiddenTypes.has(type)) {
+      const key = SHOW_TYPES.find((t) => t.types.includes(type))!.key;
+      this.toggleShow(key);
+    }
     this.update((m) => m.blocks.push(block));
     this.select({ kind: 'block', id: block.id });
     return block;
@@ -292,29 +411,277 @@ class Store extends Emitter<Events> {
     }, { coalesce });
   }
 
-  deleteBlock(id: string) {
+  deleteBlocks(ids: string[]) {
+    const set = new Set(ids);
+    if (!set.size) return;
     this.update((m) => {
-      const b = m.blocks.find((x) => x.id === id);
-      m.blocks = m.blocks.filter((x) => x.id !== id);
+      const gone = m.blocks.filter((x) => set.has(x.id));
+      m.blocks = m.blocks.filter((x) => !set.has(x.id));
       // A link group of one is no longer a link.
-      if (b?.linkId) {
-        const rest = m.blocks.filter((x) => x.linkId === b.linkId);
+      for (const linkId of new Set(gone.map((b) => b.linkId).filter(Boolean))) {
+        const rest = m.blocks.filter((x) => x.linkId === linkId);
         if (rest.length === 1) rest[0].linkId = null;
       }
+      pruneGroups(m);
     });
-    if (this.selection?.id === id) this.select(null);
+    if (!this.selectionValid(this.selection) || this.selectedIds().length === 0) this.select(null);
+    else if (this.selection?.kind === 'blocks') this.select(this.selectionFor(this.selection.ids));
+  }
+  deleteBlock(id: string) { this.deleteBlocks([id]); }
+
+  /**
+   * Copies blocks one cell over on their floor. Duplicating a whole group makes a new group
+   * ("Food court 2"); duplicating some members keeps the copies in the same group.
+   */
+  duplicateBlocks(ids: string[]) {
+    const src = ids.map((id) => this.block(id)).filter((b): b is Block => !!b);
+    if (!src.length) return;
+    const floor = this.floor(src[0].floorId)!;
+    const x1 = Math.max(...src.map((b) => b.x + b.w)), y1 = Math.max(...src.map((b) => b.y + b.h));
+    const dx = x1 < floor.gridW ? 1 : 0, dy = y1 < floor.gridH ? 1 : 0;
+    const sel = this.selection;
+    const whole = sel?.kind === 'group' ? this.group(sel.id) : null;
+    const group: BlockGroup | null = whole ? { id: uid(), name: this.uniqueGroupName(whole.name), floorId: whole.floorId } : null;
+    const copies: Block[] = src.map((b) => ({
+      ...b, id: uid(), linkId: null, slug: null, x: b.x + dx, y: b.y + dy,
+      groupId: group ? group.id : b.groupId ?? null,
+    }));
+    this.update((m) => {
+      if (group) (m.settings.groups ??= []).push(group);
+      m.blocks.push(...copies);
+    });
+    this.select(group ? { kind: 'group', id: group.id } : this.selectionFor(copies.map((b) => b.id)));
+  }
+  duplicateBlock(id: string) { this.duplicateBlocks([id]); }
+
+  /** Moves blocks by whole cells, as one set (stops at the grid edge). */
+  moveBlocks(ids: string[], dx: number, dy: number, coalesce?: string) {
+    const blocks = ids.map((id) => this.block(id)).filter((b): b is Block => !!b);
+    if (!blocks.length) return;
+    const floor = this.floor(blocks[0].floorId)!;
+    const x0 = Math.min(...blocks.map((b) => b.x)), y0 = Math.min(...blocks.map((b) => b.y));
+    const x1 = Math.max(...blocks.map((b) => b.x + b.w)), y1 = Math.max(...blocks.map((b) => b.y + b.h));
+    dx = Math.max(-x0, Math.min(dx, floor.gridW - x1));
+    dy = Math.max(-y0, Math.min(dy, floor.gridH - y1));
+    if (!dx && !dy) return;
+    const set = new Set(blocks.map((b) => b.id));
+    this.update((m) => m.blocks.forEach((b) => { if (set.has(b.id)) { b.x += dx; b.y += dy; } }), { coalesce });
   }
 
-  duplicateBlock(id: string) {
-    const src = this.block(id);
-    if (!src) return;
-    const floor = this.floor(src.floorId)!;
-    const copy: Block = {
-      ...src, id: uid(), linkId: null, slug: null,
-      x: Math.min(src.x + 1, floor.gridW - src.w), y: Math.min(src.y + 1, floor.gridH - src.h),
+  /** Sets the same values on several blocks, as one undo step. */
+  patchBlocks(ids: string[], patch: Partial<Block> | ((b: Block) => Partial<Block>), coalesce?: string) {
+    const set = new Set(ids);
+    this.update((m) => m.blocks.forEach((b) => set.has(b.id) && Object.assign(b, typeof patch === 'function' ? patch(b) : patch)), { coalesce });
+  }
+
+  // ── Clipboard ──────────────────────────────────────────
+  /** Category of this map with the same id, else the same name (pasting from another map), else none. */
+  private categoryFor(mapId: string, id: string | null | undefined, name: string | null) {
+    const cats = this.map?.settings.categories ?? [];
+    if (mapId === this.map?.id && id && cats.some((c) => c.id === id)) return id;
+    return (name && cats.find((c) => c.name === name)?.id) || null;
+  }
+  private categoryName(id: string | null | undefined) {
+    return this.map?.settings.categories.find((c) => c.id === id)?.name ?? null;
+  }
+
+  get hasBlockClip() { return !!readClip<BlockClip>(CLIP_BLOCK)?.blocks?.length; }
+  get propsClip() { return readClip<PropsClip>(CLIP_PROPS); }
+
+  /** Copies blocks (and, for a whole group, the group's name) to paste on any floor or map. */
+  copyBlocks(ids: string[]) {
+    const blocks = ids.map((id) => this.block(id)).filter((b): b is Block => !!b);
+    if (!blocks.length || !this.map) return false;
+    const sel = this.selection;
+    const group = sel?.kind === 'group' ? this.group(sel.id) : null;
+    const clip: BlockClip = {
+      mapId: this.map.id, blocks,
+      categories: blocks.map((b) => this.categoryName(b.categoryId)),
+      group: group ? { name: group.name } : null,
     };
-    this.update((m) => m.blocks.push(copy));
-    this.select({ kind: 'block', id: copy.id });
+    localStorage.setItem(CLIP_BLOCK, JSON.stringify(clip));
+    this.emit('clipboard', undefined);
+    return true;
+  }
+  copyBlock(id: string) { return this.copyBlocks([id]); }
+
+  /**
+   * Pastes the copied blocks onto the active floor: same place, or one cell over if that place is
+   * where they came from. A copied group comes back as a new group of the same name.
+   */
+  pasteBlocks(): Block[] {
+    const clip = readClip<BlockClip>(CLIP_BLOCK);
+    const floor = this.activeFloor();
+    if (!clip?.blocks?.length || !floor || !this.map) return [];
+    const src = clip.blocks;
+    const sameSpot = src.some((s) => this.map!.blocks.some((o) => o.floorId === floor.id && o.x === s.x && o.y === s.y && o.w === s.w && o.h === s.h && o.type === s.type));
+    const off = sameSpot ? 1 : 0;
+    // Keep the set together: shift it as a whole so it stays on the grid.
+    const x0 = Math.min(...src.map((b) => b.x)), y0 = Math.min(...src.map((b) => b.y));
+    const x1 = Math.max(...src.map((b) => b.x + Math.min(b.w, floor.gridW))), y1 = Math.max(...src.map((b) => b.y + Math.min(b.h, floor.gridH)));
+    const dx = Math.max(-x0, Math.min(off, floor.gridW - x1)), dy = Math.max(-y0, Math.min(off, floor.gridH - y1));
+    const sameMap = clip.mapId === this.map.id;
+    const group: BlockGroup | null = clip.group ? { id: uid(), name: this.uniqueGroupName(clip.group.name), floorId: floor.id } : null;
+    const pasted: Block[] = src.map((s, i) => {
+      const w = Math.min(s.w, floor.gridW), h = Math.min(s.h, floor.gridH);
+      return {
+        ...s, id: uid(), floorId: floor.id, linkId: null, slug: null, w, h,
+        x: Math.max(0, Math.min(s.x + dx, floor.gridW - w)), y: Math.max(0, Math.min(s.y + dy, floor.gridH - h)),
+        categoryId: this.categoryFor(clip.mapId, s.categoryId, clip.categories?.[i] ?? null),
+        // Uploaded logos belong to their own map.
+        imageId: sameMap ? s.imageId ?? null : null,
+        groupId: group?.id ?? null,
+      };
+    });
+    this.update((m) => {
+      if (group) (m.settings.groups ??= []).push(group);
+      m.blocks.push(...pasted);
+    });
+    this.select(group ? { kind: 'group', id: group.id } : this.selectionFor(pasted.map((b) => b.id)));
+    return pasted;
+  }
+
+  /** Copies a block's look; with `withDetails`, also what visitors read about it (opening hours, photos…). */
+  copyProps(id: string, withDetails = false) {
+    const b = this.block(id);
+    if (!b || !this.map) return false;
+    const props: Partial<Block> = {};
+    for (const k of PROP_KEYS) if (b[k] !== undefined) (props as Record<string, unknown>)[k] = b[k];
+    // Details are copied whole, empty fields included, so pasting replaces the target's details.
+    if (withDetails) for (const k of DETAIL_KEYS) (props as Record<string, unknown>)[k] = b[k] ?? EMPTY_DETAILS[k] ?? null;
+    localStorage.setItem(CLIP_PROPS, JSON.stringify({
+      mapId: this.map.id, category: this.categoryName(b.categoryId), props, from: b.label || b.type, ...(withDetails ? { details: true } : {}),
+    } satisfies PropsClip));
+    this.emit('clipboard', undefined);
+    return true;
+  }
+
+  /** The copied properties that make sense for this block's type. */
+  private propsFor(b: Block, clip: PropsClip): Partial<Block> {
+    const p: Partial<Block> = { ...clip.props };
+    const pin = b.type === 'kiosk' || b.type === 'marker';
+    if (pin || b.type === 'walkway') delete p.height;
+    if (pin) { delete p.shape; delete p.radius; delete p.turn; delete p.points; delete p.fit; }
+    if ('categoryId' in p) {
+      if (b.type === 'room' || b.type === 'marker') p.categoryId = this.categoryFor(clip.mapId, p.categoryId, clip.category);
+      else delete p.categoryId;
+    }
+    if (p.shape !== 'custom') delete p.points;
+    // JSON has no undefined: null stands for "not set" in copied details.
+    for (const k of ['info', 'visitor', 'notice'] as const) if (k in p && p[k] == null) p[k] = undefined;
+    // Uploaded images belong to their map; a logo from another map is left out.
+    if (clip.mapId !== this.map?.id && p.imageId) delete p.imageId;
+    return p;
+  }
+
+  /** Applies copied properties to blocks, as one undo step. Returns how many blocks changed. */
+  pasteProps(ids: string | string[]): number {
+    const clip = readClip<PropsClip>(CLIP_PROPS);
+    if (!clip) return 0;
+    const changes = (Array.isArray(ids) ? ids : [ids]).flatMap((id) => {
+      const b = this.block(id);
+      if (!b) return [];
+      const p = this.propsFor(b, clip);
+      const changed = (Object.keys(p) as (keyof Block)[]).some((k) => JSON.stringify(b[k]) !== JSON.stringify(p[k]));
+      return changed ? [[id, p] as const] : [];
+    });
+    if (!changes.length) return 0;
+    this.update((m) => changes.forEach(([id, p]) => Object.assign(m.blocks.find((x) => x.id === id)!, p)));
+    return changes.length;
+  }
+
+  // ── Groups ─────────────────────────────────────────────
+  groups(floorId?: string): BlockGroup[] {
+    const all = this.map?.settings.groups ?? [];
+    return floorId ? all.filter((g) => g.floorId === floorId) : all;
+  }
+  group(id: string | null | undefined) {
+    return this.groups().find((g) => g.id === id) ?? null;
+  }
+  groupBlocks(id: string) {
+    return this.map?.blocks.filter((b) => b.groupId === id) ?? [];
+  }
+  private uniqueGroupName(base: string) {
+    const names = new Set(this.groups().map((g) => g.name));
+    if (!names.has(base)) return base;
+    let n = 2;
+    while (names.has(`${base} ${n}`)) n++;
+    return `${base} ${n}`;
+  }
+
+  /** Puts blocks (all on one floor) into a new group and selects it. */
+  groupSelection(ids: string[], name?: string): BlockGroup | null {
+    const blocks = ids.map((id) => this.block(id)).filter((b): b is Block => !!b);
+    if (!blocks.length) return null;
+    const floorId = blocks[0].floorId;
+    const group: BlockGroup = { id: uid(), name: this.uniqueGroupName(name?.trim() || `Group ${this.groups().length + 1}`), floorId };
+    const set = new Set(blocks.filter((b) => b.floorId === floorId).map((b) => b.id));
+    this.update((m) => {
+      (m.settings.groups ??= []).push(group);
+      m.blocks.forEach((b) => set.has(b.id) && (b.groupId = group.id));
+      pruneGroups(m);
+    });
+    this.select({ kind: 'group', id: group.id });
+    return group;
+  }
+
+  /** Dissolves a group; its blocks stay, selected. */
+  ungroup(id: string) {
+    const ids = this.groupBlocks(id).map((b) => b.id);
+    this.update((m) => {
+      m.blocks.forEach((b) => b.groupId === id && (b.groupId = null));
+      pruneGroups(m);
+    });
+    this.select(this.selectionFor(ids));
+  }
+
+  /** Removes blocks from whatever group they're in. */
+  removeFromGroup(ids: string[]) {
+    const set = new Set(ids);
+    this.update((m) => {
+      m.blocks.forEach((b) => set.has(b.id) && (b.groupId = null));
+      pruneGroups(m);
+    });
+  }
+
+  renameGroup(id: string, name: string) {
+    const n = name.trim().slice(0, 60);
+    if (!n) return;
+    this.update((m) => { const g = m.settings.groups?.find((x) => x.id === id); if (g) g.name = n; }, { coalesce: `group-name:${id}`, structural: false });
+  }
+
+  setGroupHidden(id: string, hidden: boolean) {
+    this.update((m) => {
+      const g = m.settings.groups?.find((x) => x.id === id);
+      if (g) { if (hidden) g.hidden = true; else delete g.hidden; }
+    });
+  }
+
+  /** Editor: blocks in a hidden group or of a type switched off in Show are not drawn or pickable (visitors always see them). */
+  isHiddenInEditor(b: Block) {
+    if (this.mode !== 'edit' || this.readOnly) return false;
+    return this.hiddenTypes.has(b.type) || (!!b.groupId && !!this.group(b.groupId)?.hidden);
+  }
+
+  /** Show filter: hides exactly these types (an empty list shows everything). */
+  setHiddenTypes(types: Iterable<BlockType>) {
+    this.hiddenTypes = new Set(types);
+    localStorage.setItem(HIDDEN_TYPES, JSON.stringify([...this.hiddenTypes]));
+    // Hidden blocks can't stay selected.
+    const ids = this.selectedIds();
+    if (ids.some((id) => this.hiddenTypes.has(this.block(id)?.type as BlockType))) {
+      this.select(this.selectionFor(ids.filter((id) => !this.hiddenTypes.has(this.block(id)!.type))));
+    }
+    this.emit('view', undefined);
+  }
+
+  /** Turns one Show switch (see SHOW_TYPES) on or off. */
+  toggleShow(key: string) {
+    const types = SHOW_TYPES.find((t) => t.key === key)?.types ?? [];
+    const next = new Set(this.hiddenTypes);
+    const hidden = types.every((t) => next.has(t));
+    types.forEach((t) => (hidden ? next.delete(t) : next.add(t)));
+    this.setHiddenTypes(next);
   }
 
   /** Creates a copy of a connector on the floor above/below and links the two. */
@@ -404,24 +771,74 @@ class Store extends Emitter<Events> {
     if (this.activeFloorId === id) this.setActiveFloor(this.sortedFloors()[0]?.id ?? null);
   }
 
-  /** Covers every free cell of the floor's shape with walkway (trimmed smoothly at the edge). Returns how many blocks were added. */
-  fillFloorWithWalkway(floorId: string): number {
+  /** Gaps and overlaps on a floor (see walkways.ts). */
+  walkwayCheck(floorId: string): WalkwayCheck | null {
     const floor = this.floor(floorId);
-    if (!floor) return 0;
-    const used = Array.from({ length: floor.gridH }, () => Array<boolean>(floor.gridW).fill(false));
-    for (const b of this.blocksOn(floorId)) {
-      for (let y = Math.max(0, b.y); y < Math.min(floor.gridH, b.y + b.h); y++)
-        for (let x = Math.max(0, b.x); x < Math.min(floor.gridW, b.x + b.w); x++) used[y][x] = true;
+    return floor ? checkWalkways(floor, this.blocksOn(floorId)) : null;
+  }
+
+  /**
+   * Tidy walkways, one undo step: fills bare floor with walkway and cuts walkway back where a room,
+   * obstacle, stairs or escalator covers it. Cut pieces keep everything of the original (name, details…).
+   */
+  tidyWalkways(floorId: string): TidyResult | null {
+    const check = this.walkwayCheck(floorId);
+    if (!check) return null;
+    const rects = gapRects(check);
+    const skipped = check.skipped.map((id) => this.block(id)!);
+    if (rects.length || check.cuts.length) {
+      this.update((m) => {
+        for (const r of rects) {
+          m.blocks.push({ id: uid(), floorId, type: 'walkway', ...r, ...TYPE_DEFAULTS.walkway, label: '', linkId: null, direction: 'both' });
+        }
+        for (const cut of check.cuts) {
+          const i = m.blocks.findIndex((b) => b.id === cut.id);
+          const src = m.blocks[i];
+          // The first piece keeps the block (its id and link name); the rest are copies.
+          const pieces = cut.keep.map((r, k) => (k === 0 ? Object.assign(src, r) : { ...structuredClone(src), ...r, id: uid(), slug: null }));
+          m.blocks.splice(i, 1, ...pieces);
+        }
+        pruneGroups(m);
+      });
+      if (!this.selectionValid(this.selection)) this.select(null);
+      else if (this.selection?.kind === 'blocks') this.select(this.selectionFor(this.selection.ids));
     }
-    const mask = used.map((row, y) => row.map((u, x) => !u && cellTouchesFloor(floor, x, y)));
-    const rects = maskToRects(mask);
+    return {
+      filled: check.gaps, added: rects.length, cut: check.cuts.length, skipped,
+      unreachable: this.map ? unreachablePlaces(this.map, floorId) : [],
+    };
+  }
+
+  /** Covers every free cell of the floor's shape with walkway, nothing else. Returns how many blocks were added. */
+  fillFloorWithWalkway(floorId: string): number {
+    const check = this.walkwayCheck(floorId);
+    const rects = check ? gapRects(check) : [];
     if (!rects.length) return 0;
     this.update((m) => {
-      for (const r of rects) {
-        m.blocks.push({ id: uid(), floorId, type: 'walkway', ...r, ...TYPE_DEFAULTS.walkway, label: 'Floor walkway', linkId: null, direction: 'both' });
-      }
+      for (const r of rects) m.blocks.push({ id: uid(), floorId, type: 'walkway', ...r, ...TYPE_DEFAULTS.walkway, label: '', linkId: null, direction: 'both' });
     });
     return rects.length;
+  }
+
+  /**
+   * Shop ring layout: curved shops along the floor's outline (see ring.ts), as one undoable step.
+   * Returns how many shops were added.
+   */
+  addShopRing(floorId: string, opts: RingOptions, height = 4): number {
+    const floor = this.floor(floorId);
+    if (!floor) return 0;
+    const shops = ringShops(floor, this.blocksOn(floorId), opts);
+    if (!shops.length) return 0;
+    const palette = ['#6c8ebf', '#9a7fbf', '#bf6c7a', '#c98b6b', '#d1a54a', '#8fae6f', '#5fa8a0', '#7f9cb3'];
+    let n = this.map!.blocks.filter((b) => b.type === 'room').length;
+    this.update((m) => {
+      shops.forEach((s, i) => m.blocks.push({
+        id: uid(), floorId, type: 'room', x: s.x, y: s.y, w: s.w, h: s.h, height,
+        color: palette[i % palette.length], label: `Shop ${++n}`, linkId: null, direction: 'both',
+        shape: 'custom', points: s.points,
+      }));
+    });
+    return shops.length;
   }
 
   patchFloor(id: string, patch: Partial<Floor>, coalesce?: string) {

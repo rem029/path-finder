@@ -1,15 +1,20 @@
 import { store } from '../core/store.ts';
-import type { Block, BlockType, Direction } from '../core/types.ts';
-import { CATEGORY_PRESETS, TYPE_DEFAULTS, imageUrl, isConnector, isPlace, isPoint, isStartPoint, logoSrc, visitorUrl } from '../core/types.ts';
+import type { Block, BlockGroup, BlockShape, BlockType, Direction } from '../core/types.ts';
+import { BLOCK_SHAPES, floorTrims, radiiOf, shapeOf } from '../core/blockShape.ts';
+import { CATEGORY_PRESETS, MAX_INFO_ROWS, TYPE_DEFAULTS, hasDetails, imageUrl, isConnector, isPlace, isPoint, isStartPoint, logoSrc, safeUrl, visitorRole, visitorUrl } from '../core/types.ts';
+import type { InfoRow, VisitorRole } from '../core/types.ts';
 import { api } from '../core/api.ts';
 import { uid } from '../core/store.ts';
-import { DEFAULT_SHAPE } from '../core/shape.ts';
+import { DEFAULT_SHAPE, shapeRadii, type Radii } from '../core/shape.ts';
 import type { FloorShape } from '../core/types.ts';
 import { hasSlug, slugMap, slugify } from '../core/slug.ts';
-import { h, icon } from './dom.ts';
+import { h, icon, toast } from './dom.ts';
 import type { Bound } from './fields.ts';
 import { colorField, numberField, pairField, section, segmented, selectField, textField } from './fields.ts';
 import { themeSection } from './themeSection.ts';
+import { runTidy } from './tidyBadge.ts';
+
+const round = (v: number) => Math.round(v * 100) / 100;
 
 const TYPE_LABEL: Record<BlockType, string> = {
   room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', stairs: 'Stairs', escalator: 'Escalator', kiosk: 'Screen', marker: 'Marker',
@@ -20,12 +25,17 @@ export class Inspector {
   private el: HTMLElement;
   private bound: Bound[] = [];
   private shapeKey = '';
+  /** Floor outline: change width and height together. */
+  private keepFloorRatio = false;
+  /** Last-used shop ring settings (per floor size, kept while the editor is open). */
+  private ring = { count: 16, depth: 0, gap: 0, start: 0, walkway: true };
 
   constructor(el: HTMLElement) {
     this.el = el;
     store.on('selection', () => this.render());
     store.on('activeFloor', () => this.render());
     store.on('publish', () => this.render());
+    store.on('clipboard', () => store.selectedBlock() && this.render());
     store.on('map', () => (this.key() === this.shapeKey ? this.bound.forEach((b) => b.refresh()) : this.render()));
   }
 
@@ -33,10 +43,16 @@ export class Inspector {
   private key() {
     const sel = store.selection;
     const b = store.selectedBlock();
+    const form = b ? `${b.shape ?? 'rect'}` : '';
     const floors = store.sortedFloors().map((f) => `${f.id}:${f.level}:${f.name}:${f.shape?.kind ?? 'grid'}`).join(',');
     const links = b ? store.linkedBlocks(b).map((x) => x.id).join(',') : '';
     const cats = (store.map?.settings.categories ?? []).map((c) => c.id).join(',');
-    return [sel?.kind, sel?.id, b?.type, b?.linkId, links, floors, store.map?.blocks.length, cats].join('|');
+    // Several blocks: their ids, types and shapes decide which fields show.
+    const many = sel?.kind === 'blocks' || sel?.kind === 'group'
+      ? store.selectedBlocks().map((x) => `${x.id}:${x.type}:${x.shape ?? 'rect'}:${x.groupId ?? ''}`).join(',') + (sel.kind === 'group' ? `:${store.group(sel.id)?.hidden}` : '')
+      : '';
+    const selId = sel ? (sel.kind === 'blocks' ? sel.ids.join(',') : sel.id) : '';
+    return [sel?.kind, selId, b?.type, form, b?.linkId, links, floors, store.map?.blocks.length, cats, many].join('|');
   }
 
   render() {
@@ -45,17 +61,140 @@ export class Inspector {
     this.bound = [];
     const sel = store.selection;
     const block = store.selectedBlock();
+    const ids = store.selectedIds();
+    const group = sel?.kind === 'group' ? store.group(sel.id) : null;
     const body =
       block ? this.blockView(block)
+      : ids.length > 1 || group ? this.multiView(ids, group)
       : sel?.kind === 'floor' && store.floor(sel.id) ? this.floorView(sel.id)
       : this.mapView();
-    const peek = block ? block.label || TYPE_LABEL[block.type] : sel?.kind === 'floor' ? store.floor(sel.id)?.name : store.map?.name;
+    const peek = block ? block.label || TYPE_LABEL[block.type] : group ? group.name : ids.length > 1 ? `${ids.length} blocks`
+      : sel?.kind === 'floor' ? store.floor(sel.id)?.name : store.map?.name;
     this.el.replaceChildren(sheetHead('Inspector', peek ?? ''), body);
   }
 
   private bind<T extends Bound>(b: T): HTMLElement {
     this.bound.push(b);
     return b.el;
+  }
+
+  // ── Several blocks / a group ─────────────────────────────
+  /**
+   * Several blocks, or a group: shared fields (a mixed value shows the first block's; changing it sets
+   * every block), group name and visibility, and actions that work on all of them.
+   */
+  private multiView(ids: string[], group: BlockGroup | null) {
+    const blocks = () => ids.map((id) => store.block(id)!).filter(Boolean);
+    const first = blocks()[0];
+    const floor = first ? store.floor(first.floorId) : null;
+    const types = [...new Set(blocks().map((b) => b.type))];
+    const typeText = types.length === 1 ? `${TYPE_LABEL[types[0]]}s` : types.map((t) => TYPE_LABEL[t]).join(', ');
+    const mixed = <T,>(get: (b: Block) => T) => new Set(blocks().map((b) => JSON.stringify(get(b)))).size > 1;
+    const all = (patch: Partial<Block> | ((b: Block) => Partial<Block>), key?: string) => store.patchBlocks(ids, patch, key && `${key}:${ids.join(',')}`);
+
+    const header = h('div', { class: 'insp-header' },
+      h('span', { class: 'insp-header__icon' }, icon(group ? 'folder' : 'layers')),
+      h('div', { class: 'insp-header__text' },
+        h('strong', { text: group ? group.name : `${ids.length} blocks` }),
+        h('span', { class: 'muted', text: `${group ? `Group · ${ids.length} blocks · ` : ''}${typeText} · ${floor?.name ?? ''}` })));
+
+    const groupSection = group
+      ? section('Group',
+        this.bind(textField('Name', () => store.group(group.id)?.name ?? '', (v) => store.renameGroup(group.id, v))),
+        h('label', { class: 'toggle' },
+          h('input', { type: 'checkbox', checked: !!group.hidden, onchange: (e: Event) => store.setGroupHidden(group.id, (e.target as HTMLInputElement).checked) }),
+          h('span', { class: 'toggle__track' }),
+          h('span', { text: 'Hide in the editor' })),
+        h('p', { class: 'empty-note', text: 'Hiding only affects the editor, so you can work on what\'s underneath. Visitors always see every block. Click a grouped block once for its group, again for the block itself.' }))
+      : null;
+
+    // Shared look: colour, height, outline, corners, trimming, category.
+    const solid = blocks().filter((b) => !isPoint(b.type));
+    const tall = blocks().filter((b) => b.type !== 'walkway' && !isPoint(b.type));
+    const places = blocks().filter((b) => isPlace(b.type));
+    const shapeIcon = { rect: 'shapeRect', oval: 'shapeOval', triangle: 'shapeTriangle', hexagon: 'shapeHexagon' } as const;
+    const firstShape = solid[0] ? shapeOf(solid[0]) : 'rect';
+    const shapeMixed = new Set(solid.map((b) => shapeOf(b))).size > 1;
+    const kinds = solid.length ? h('div', { class: 'seg seg--icons', role: 'group', 'aria-label': 'Outline' }, ...BLOCK_SHAPES.map((s) => h('button', {
+      class: `seg__btn${!shapeMixed && firstShape === s.value ? ' is-active' : ''}`, type: 'button', title: s.label, 'aria-label': s.label,
+      'aria-pressed': String(!shapeMixed && firstShape === s.value),
+      onclick: () => store.patchBlocks(solid.map((b) => b.id), { shape: s.value as BlockShape }),
+    }, icon(shapeIcon[s.value])))) : null;
+    const cats = store.map?.settings.categories ?? [];
+    const catMixed = new Set(places.map((b) => b.categoryId ?? '')).size > 1;
+    const catSelect = places.length && cats.length ? (() => {
+      const select = h('select', { class: 'input' },
+        h('option', { value: '', text: catMixed ? 'Mixed' : 'None' }),
+        ...cats.map((c) => h('option', { value: c.id, text: c.name }))) as HTMLSelectElement;
+      select.value = catMixed ? '' : places[0].categoryId ?? '';
+      select.addEventListener('change', () => store.patchBlocks(places.map((b) => b.id), { categoryId: select.value || null }));
+      return h('div', { class: 'field' }, h('span', { class: 'field__label', text: 'Category' }), h('div', { class: 'field__control' }, select));
+    })() : null;
+    const canTrim = floorTrims(floor);
+    const look = section(group ? 'Blocks' : 'Selected blocks',
+      this.bind(colorField('Colour', () => first?.color ?? '#888888', (c) => all({ color: c }, 'color'))),
+      tall.length ? this.bind(numberField('Height', () => tall[0] ? store.block(tall[0].id)?.height ?? 1 : 1,
+        (v) => store.patchBlocks(tall.map((b) => b.id), { height: v }, `height:${ids.join(',')}`), { min: 0.1, max: 30, step: 0.1, unit: 'm' })) : null,
+      kinds ? h('div', { class: 'field' }, h('span', { class: 'field__label', text: 'Outline' }), h('div', { class: 'field__control' }, kinds)) : null,
+      solid.length ? this.bind(numberField('Corners', () => Math.max(...radiiOf(store.block(solid[0].id) ?? solid[0])),
+        (v) => store.patchBlocks(solid.map((b) => b.id), { radius: [v, v, v, v] }, `radius:${ids.join(',')}`), { min: 0, max: 20, step: 0.25 })) : null,
+      canTrim && solid.length ? h('label', { class: 'toggle' },
+        h('input', { type: 'checkbox', checked: solid.every((b) => b.fit !== false), onchange: (e: Event) => store.patchBlocks(solid.map((b) => b.id), { fit: (e.target as HTMLInputElement).checked }) }),
+        h('span', { class: 'toggle__track' }),
+        h('span', { text: 'Trim to the floor outline' })) : null,
+      catSelect,
+      mixed((b) => [b.color, b.height, b.shape]) ? h('p', { class: 'empty-note', text: 'Values differ between these blocks: fields show the first one, and a change applies to all of them.' }) : null,
+    );
+
+    // Details shared by every selected block: how visitors see them, and a notice.
+    const allPlaces = blocks().every((b) => isPlace(b.type));
+    const roleMixed = new Set(blocks().map((b) => visitorRole(b))).size > 1;
+    const roleSel = h('select', { class: 'input' },
+      roleMixed ? h('option', { value: '', text: 'Mixed' }) : null,
+      allPlaces ? h('option', { value: 'place', text: 'Place' }) : null,
+      h('option', { value: 'info', text: 'Info only' }),
+      h('option', { value: 'none', text: 'Hidden' })) as HTMLSelectElement;
+    roleSel.value = roleMixed ? '' : visitorRole(first);
+    roleSel.addEventListener('change', () => roleSel.value && all((b) => {
+      const v = roleSel.value as VisitorRole;
+      return { visitor: v === defaultRole(b) ? undefined : v };
+    }));
+    const noticeMixed = mixed((b) => b.notice ?? '');
+    const details = section('Details',
+      h('div', { class: 'field' }, h('span', { class: 'field__label', text: 'Visitors' }), h('div', { class: 'field__control' }, roleSel)),
+      this.bind(textField('Notice', () => (noticeMixed ? '' : store.block(ids[0])?.notice ?? ''), (v) => all({ notice: v.slice(0, 120) || undefined }, 'notice'),
+        noticeMixed ? 'Mixed: typing sets it on all' : 'e.g. Closed until 20 Dec')),
+      h('p', { class: 'empty-note', text: 'For descriptions, photos and extra details on many blocks at once, use Copy with details on one block, then Paste properties here.' }));
+
+    const clip = store.propsClip;
+    const btn = (ic: Parameters<typeof icon>[0], label: string, key: string, onclick: () => void, extra: Record<string, unknown> = {}) =>
+      h('button', { class: 'btn', onclick, ...extra }, icon(ic), label, h('kbd', { text: key }));
+    const actions = h('div', { class: 'insp-actions' },
+      btn('focus', 'Focus', 'F', () => store.focusBlocks(ids)),
+      group
+        ? btn('ungroup', 'Ungroup', 'Ctrl ⇧ G', () => { store.ungroup(group.id); toast(`Ungrouped ${group.name}`); })
+        : btn('folder', 'Group', 'Ctrl G', () => { const g = store.groupSelection(ids); if (g) toast(`Grouped as “${g.name}”: rename it here`); }),
+      btn('copy', 'Duplicate', 'Ctrl D', () => store.duplicateBlocks(ids)),
+      btn('copy', group ? 'Copy group' : 'Copy blocks', 'Ctrl C', () => { store.copyBlocks(ids); toast(`Copied ${group ? group.name : `${ids.length} blocks`}: Ctrl V pastes on the current floor`); }),
+      btn('paste', 'Paste properties', 'Ctrl ⇧ V', () => { const n = store.pasteProps(ids); toast(n ? `Pasted properties onto ${n} blocks` : 'Already the same'); },
+        { disabled: !clip, title: clip ? `${clipWhat(clip)} from ${clip.from}` : 'Copy properties from a block first' }),
+      h('button', { class: 'btn btn--danger', onclick: () => store.deleteBlocks(ids) }, icon('trash'), group ? 'Delete group and blocks' : `Delete ${ids.length} blocks`, h('kbd', { text: 'Del' })),
+    );
+    return h('div', { class: 'panel__body' }, header, groupSection, look, details,
+      h('p', { class: 'empty-note insp-tip', text: 'Move them with the gizmo or the arrow keys (Shift: 5 cells). Shift- or Ctrl-click adds or removes blocks; Shift-drag on the floor selects with a box.' }),
+      actions);
+  }
+
+  /** Which group a block is in (select it, or take the block out), or a hint to make one. */
+  private groupRow(b: Block) {
+    const g = store.group(b.groupId);
+    return h('div', { class: 'field' }, h('span', { class: 'field__label', text: 'Group' }),
+      h('div', { class: 'field__control btn-row' }, g
+        ? [
+          h('button', { class: 'link-chip', type: 'button', title: 'Select the whole group', onclick: () => store.select({ kind: 'group', id: g.id }) }, icon('folder'), h('span', { text: g.name })),
+          h('button', { class: 'btn btn--sm btn--ghost', type: 'button', title: 'Take this block out of the group', onclick: () => store.removeFromGroup([b.id]) }, 'Remove'),
+        ]
+        : [h('button', { class: 'btn btn--sm btn--ghost', type: 'button', title: 'Start a group with this block (Ctrl G). Shift-click more blocks first to group them together.', onclick: () => store.groupSelection([b.id]) }, icon('folder'), 'New group')]));
   }
 
   // ── Block ────────────────────────────────────────────────
@@ -82,6 +221,7 @@ export class Inspector {
       this.bind(colorField('Colour', () => get().color, (c) => patch({ color: c }, `color:${id}`))),
       isPlace(b.type) ? this.bind(this.categoryField(id)) : null,
       hasSlug(b) ? this.bind(this.slugField(id)) : null,
+      this.groupRow(b),
     );
 
     const xField = numberField('X', () => get().x, (v) => patch({ x: v }, `x:${id}`), { min: 0, max: floor.gridW - 1 });
@@ -96,16 +236,30 @@ export class Inspector {
         { min: 0.1, max: 30, step: 0.1, unit: 'm' })),
     );
 
+    const outline = isPoint(b.type) ? null : this.blockShapeSection(b);
     const connector = isConnector(b.type) ? this.connectorSection(b) : b.type === 'kiosk' ? this.screenSection(b) : null;
-    const details = isStartPoint(b.type) ? this.detailsSection(id) : null;
+    const details = this.detailsSection(id);
 
+    const clip = store.propsClip;
+    const pasteProps = h('button', {
+      class: 'btn', disabled: !clip, title: clip ? `${clipWhat(clip)} from ${clip.from}` : 'Copy properties from another block first',
+      onclick: () => { const n = store.pasteProps(id); toast(n ? 'Properties pasted' : 'Already the same'); },
+    }, icon('paste'), 'Paste properties', h('kbd', { text: 'Ctrl ⇧ V' })) as HTMLButtonElement;
     const actions = h('div', { class: 'insp-actions' },
       h('button', { class: 'btn', onclick: () => store.focus('block', id) }, icon('focus'), 'Focus', h('kbd', { text: 'F' })),
       h('button', { class: 'btn', onclick: () => store.duplicateBlock(id) }, icon('copy'), 'Duplicate', h('kbd', { text: 'Ctrl D' })),
+      h('button', { class: 'btn', title: 'Copy this block to paste it on any floor or map', onclick: () => { store.copyBlock(id); toast(`Copied ${get().label || 'block'}: Ctrl V pastes it on the current floor`); } },
+        icon('copy'), 'Copy block', h('kbd', { text: 'Ctrl C' })),
+      h('button', { class: 'btn', title: 'Copy colour, height, shape and category to paste onto other blocks', onclick: () => { store.copyProps(id); toast('Properties copied: select another block and paste them'); } },
+        icon('brush'), 'Copy properties', h('kbd', { text: 'Ctrl ⇧ C' })),
+      h('button', { class: 'btn', title: 'Copy the look plus what visitors read (description, photos, extra details, link, notice), e.g. to give ten kiosks the same opening hours', onclick: () => { store.copyProps(id, true); toast('Properties and details copied: select other blocks and paste them'); } },
+        icon('brush'), 'Copy with details'),
+      pasteProps,
       h('button', { class: 'btn btn--danger', onclick: () => store.deleteBlock(id) }, icon('trash'), 'Delete', h('kbd', { text: 'Del' })),
     );
 
-    return h('div', { class: 'panel__body' }, header, general, details, transform, connector, actions);
+
+    return h('div', { class: 'panel__body' }, header, general, details, transform, outline, connector, actions);
   }
 
   private connectorSection(b: Block) {
@@ -156,6 +310,71 @@ export class Inspector {
         ], () => store.block(b.id)!.direction, (d) => store.patchBlock(b.id, { direction: d })))
         : null,
       b.linkId ? h('button', { class: 'btn btn--ghost', onclick: () => store.unlink(b.id) }, icon('unlink'), 'Unlink this connector') : null,
+      h('label', { class: 'toggle' },
+        h('input', { type: 'checkbox', checked: !!b.closed, onchange: (e: Event) => store.patchBlock(b.id, { closed: (e.target as HTMLInputElement).checked || undefined }) }),
+        h('span', { class: 'toggle__track' }),
+        h('span', { text: 'Closed: routes go around it' })),
+      b.closed ? h('p', { class: 'empty-note', text: 'Add a notice under Details to tell visitors why, e.g. “Closed for maintenance until 20 Dec”.' }) : null,
+    );
+  }
+
+  /** Block outline: shape, rounded corners, quarter turns and trimming to the floor's own outline. */
+  private blockShapeSection(b: Block) {
+    const id = b.id;
+    const get = () => store.block(id)!;
+    const shape = shapeOf(b);
+    const floor = store.floor(b.floorId);
+    const radii = () => radiiOf(get());
+    const maxR = Math.min(b.w, b.h) / 2;
+    const setCorner = (i: number | 'all', v: number) => {
+      const r = radii();
+      store.patchBlock(id, { radius: i === 'all' ? [v, v, v, v] : r.map((x, k) => (k === i ? v : x)) }, `radius-${i}:${id}`);
+    };
+    const cornerField = (label: string, i: number | 'all') =>
+      numberField(label, () => (i === 'all' ? Math.max(...radii()) : radii()[i]), (v) => setCorner(i, v), { min: 0, max: Math.max(maxR, 0.5), step: 0.25 });
+    const corners = shape === 'rect'
+      ? [
+        this.bind(cornerField('Corners', 'all')),
+        h('div', { class: 'corner-grid', role: 'group', 'aria-label': 'Each corner' },
+          ...(['↖', '↗', '↙', '↘'] as const).map((arrow) => {
+            // Grid reads top-left, top-right, bottom-left, bottom-right; radii run clockwise.
+            const i = { '↖': 0, '↗': 1, '↘': 2, '↙': 3 }[arrow];
+            return this.bind(cornerField(arrow, i));
+          })),
+      ]
+      : shape === 'oval' || shape === 'custom' ? [] : [this.bind(cornerField('Corners', 0))];
+    const turn = shape === 'triangle' || shape === 'hexagon'
+      ? h('button', {
+        class: 'btn btn--sm', type: 'button', title: 'Turn a quarter',
+        onclick: () => store.patchBlock(id, { turn: ((get().turn ?? 0) + 1) % 4 }),
+      }, icon('rotate'), 'Turn 90°')
+      : null;
+    // Every outline can be trimmed; the switch only has an effect on floors with a smooth outline and trimming on.
+    const smooth = !!floor?.shape && floor.shape.kind !== 'grid';
+    const canTrim = floorTrims(floor);
+    const fit = h('label', { class: `toggle${canTrim ? '' : ' is-disabled'}` },
+      h('input', { type: 'checkbox', checked: b.fit !== false, disabled: !canTrim, onchange: (e: Event) => store.patchBlock(id, { fit: (e.target as HTMLInputElement).checked }) }),
+      h('span', { class: 'toggle__track' }),
+      h('span', { text: 'Trim to the floor outline' }));
+    const fitNote = !smooth ? 'This floor has no smooth outline: pick Rectangle or Oval in the floor\'s Shape to trim to it.'
+      : !canTrim ? 'Trimming is off for this floor (floor → Shape → Trim blocks to the outline).'
+      : b.type === 'walkway' ? 'Turn off for a walkway that crosses the hole, like a bridge over the atrium.'
+      : 'Edges that reach past the floor\'s curve or into its hole are cut along it, so shops line up with round and oval buildings.';
+    const shapeIcon = { rect: 'shapeRect', oval: 'shapeOval', triangle: 'shapeTriangle', hexagon: 'shapeHexagon' } as const;
+    const kinds = h('div', { class: 'seg seg--icons', role: 'group', 'aria-label': 'Outline' }, ...BLOCK_SHAPES.map((s) => h('button', {
+      class: `seg__btn${shape === s.value ? ' is-active' : ''}`, type: 'button', title: s.label, 'aria-label': s.label,
+      'aria-pressed': String(shape === s.value), onclick: () => store.patchBlock(id, { shape: s.value as BlockShape }),
+    }, icon(shapeIcon[s.value]))));
+    const customNote = shape === 'custom'
+      ? h('p', { class: 'empty-note', text: 'Custom outline from the map template (it stretches when you resize). Pick a shape above to replace it.' })
+      : null;
+    return section('Shape',
+      h('div', { class: 'field' }, h('span', { class: 'field__label', text: 'Outline' }), h('div', { class: 'field__control' }, kinds)),
+      customNote,
+      ...corners,
+      turn ? h('div', { class: 'btn-row' }, turn) : null,
+      fit,
+      h('p', { class: 'empty-note', text: fitNote }),
     );
   }
 
@@ -176,30 +395,117 @@ export class Inspector {
         h('p', { class: 'empty-note', text: 'Pick Rectangle or Oval for a smooth outline (round, oval or donut buildings). Sizes are in grid cells.' }));
     }
     const note = h('p', { class: 'field__hint' });
+    /** New size; the hole and the corners keep their proportions. */
+    const setSize = (w: number, hh: number) => {
+      const s = shape();
+      const k = Math.min(w / s.w, hh / s.h);
+      set({ w: round(w), h: round(hh), ...(s.radii ? { radii: s.radii.map((r) => round(r * k)) as Radii } : {}), radius: round(s.radius * k) }, 'size');
+    };
+    const scale = (k: number) => {
+      const s = shape();
+      store.patchFloor(id, { shape: {
+        ...s, w: round(s.w * k), h: round(s.h * k), radius: round(s.radius * k),
+        ...(s.radii ? { radii: s.radii.map((r) => round(r * k)) as Radii } : {}),
+        holeW: round(s.holeW * k), holeH: round(s.holeH * k), holeX: round(s.holeX * k), holeY: round(s.holeY * k),
+      } });
+      const g = store.floor(id)!;
+      const { w, h: hh } = store.floor(id)!.shape!;
+      note.textContent = w > g.gridW || hh > g.gridH ? 'The outline is now bigger than the grid: blocks can only go on the grid. Raise the grid size to use all of it.' : '';
+    };
+    /** Corner radius: all corners at once, or each one (laid out like the corners themselves). */
+    const floorCorners = () => {
+      const radii = () => shapeRadii(shape());
+      const setCorner = (i: number | 'all', v: number) => {
+        const r = radii();
+        set(i === 'all' ? { radius: v, radii: undefined } : { radii: r.map((x, k) => (k === i ? v : x)) as Radii }, `radius-${i}`);
+      };
+      const field = (label: string, i: number | 'all') =>
+        numberField(label, () => (i === 'all' ? Math.max(...radii()) : radii()[i]), (v) => setCorner(i, v), { min: 0, max: Math.max(1, Math.min(shape().w, shape().h) / 2), step: 0.5 });
+      return [
+        this.bind(field('Corners', 'all')),
+        h('div', { class: 'corner-grid', role: 'group', 'aria-label': 'Each corner' },
+          this.bind(field('↖', 0)), this.bind(field('↗', 1)), this.bind(field('↙', 3)), this.bind(field('↘', 2))),
+      ];
+    };
     return section('Shape',
       h('div', { class: 'field' }, h('span', { class: 'field__label', text: 'Outline' }), h('div', { class: 'field__control' }, kinds)),
-      this.bind(pairField('Size', num('W', 'w', { min: 1 }), num('H', 'h', { min: 1 }))),
+      this.bind(pairField('Size',
+        numberField('W', () => shape().w, (v) => setSize(v, this.keepFloorRatio ? (shape().h * v) / shape().w : shape().h), { min: 1, step: 0.5 }),
+        numberField('H', () => shape().h, (v) => setSize(this.keepFloorRatio ? (shape().w * v) / shape().h : shape().w, v), { min: 1, step: 0.5 }))),
+      h('div', { class: 'field' }, h('span', { class: 'field__label' }), h('div', { class: 'field__control btn-row' },
+        h('button', {
+          class: `btn btn--sm${this.keepFloorRatio ? ' is-on' : ''}`, type: 'button', 'aria-pressed': String(this.keepFloorRatio),
+          title: 'Change width and height together, keeping the proportions',
+          onclick: (e: Event) => {
+            this.keepFloorRatio = !this.keepFloorRatio;
+            const b = e.currentTarget as HTMLElement;
+            b.classList.toggle('is-on', this.keepFloorRatio);
+            b.setAttribute('aria-pressed', String(this.keepFloorRatio));
+          },
+        }, icon('link'), 'Keep proportions'),
+        h('button', { class: 'btn btn--sm', type: 'button', title: 'Shrink the outline, hole and corners by 10%', onclick: () => scale(1 / 1.1) }, '−10%'),
+        h('button', { class: 'btn btn--sm', type: 'button', title: 'Grow the outline, hole and corners by 10%', onclick: () => scale(1.1) }, '+10%'))),
       this.bind(pairField('Centre', num('X', 'cx'), num('Y', 'cy'))),
       this.bind(num('Rotation', 'rotation', { min: -180, max: 180, step: 1, unit: '°' })),
-      kind === 'rect' ? this.bind(num('Corners', 'radius', { min: 0 })) : null,
+      ...(kind === 'rect' ? floorCorners() : []),
       this.bind(pairField('Hole', num('W', 'holeW', { min: 0 }), num('H', 'holeH', { min: 0 }))),
       this.bind(pairField('Hole offset', num('X', 'holeX'), num('Y', 'holeY'))),
       h('div', { class: 'btn-row' },
         h('button', {
           class: 'btn btn--sm', type: 'button', title: 'Centre the shape and make it fill the grid',
           onclick: () => set({ cx: f.gridW / 2, cy: f.gridH / 2, w: f.gridW, h: f.gridH }, 'fit'),
-        }, icon('focus'), 'Fit to grid'),
-        h('button', {
-          class: 'btn btn--sm', type: 'button', title: 'Cover every free cell inside the shape with walkway',
-          onclick: () => { const n = store.fillFloorWithWalkway(id); note.textContent = n ? `Added ${n} walkway blocks.` : 'Nothing left to fill.'; },
-        }, icon('plus'), 'Fill with walkway')),
+        }, icon('focus'), 'Fit to grid')),
       note,
-      h('p', { class: 'empty-note', text: 'Sizes are in grid cells; a bigger grid gives a smoother route along curves. Walkways are trimmed exactly at the outline and the hole.' }));
+      h('label', { class: 'toggle' },
+        h('input', { type: 'checkbox', checked: f.shape?.trim !== false, onchange: (e: Event) => set({ trim: (e.target as HTMLInputElement).checked }, 'trim') }),
+        h('span', { class: 'toggle__track' }),
+        h('span', { text: 'Trim blocks to the outline' })),
+      h('p', { class: 'empty-note', text: 'Sizes are in grid cells; a bigger grid gives a smoother route along curves. The switch trims every block, walkways included, at the outline and the hole; each block can opt out (a walkway bridge across the hole, for example).' }));
   }
 
-  /** What visitors see about a place: brand, description and an image (logo or photo). */
+  /** Layout tool: a ring of curved shops along the floor's outline. */
+  private ringSection(id: string) {
+    const f = store.floor(id)!;
+    const s = f.shape!;
+    const r = this.ring;
+    // Default depth: about an eighth of the building's short side.
+    if (!r.depth) r.depth = Math.max(3, Math.round(Math.min(s.w, s.h) / 8));
+    const maxDepth = Math.max(2, Math.floor(Math.min(s.w, s.h) / 2) - 1);
+    const note = h('p', { class: 'empty-note', role: 'status' });
+    const field = (label: string, k: 'count' | 'depth' | 'gap' | 'start', opts: { min: number; max: number; step?: number; unit?: string }) =>
+      this.bind(numberField(label, () => r[k], (v) => (r[k] = v), opts));
+    return section('Shop ring',
+      h('p', { class: 'empty-note', text: 'Lines the outline with curved shops, like a mall around an atrium. Stairs, escalators and rooms already in the ring keep their place.' }),
+      field('Shops', 'count', { min: 1, max: 120 }),
+      field('Depth', 'depth', { min: 1, max: maxDepth, step: 0.5 }),
+      field('Gap', 'gap', { min: 0, max: 20, step: 0.5 }),
+      field('Start', 'start', { min: -180, max: 180, step: 5, unit: '°' }),
+      h('label', { class: 'toggle' },
+        h('input', { type: 'checkbox', checked: r.walkway, onchange: (e: Event) => (r.walkway = (e.target as HTMLInputElement).checked) }),
+        h('span', { class: 'toggle__track' }),
+        h('span', { text: 'Fill the rest with walkway' })),
+      h('div', { class: 'btn-row' },
+        h('button', {
+          class: 'btn btn--accent', type: 'button',
+          onclick: () => {
+            const n = store.addShopRing(id, { count: r.count, depth: r.depth, gap: r.gap, start: r.start });
+            const w = n && r.walkway ? store.fillFloorWithWalkway(id) : 0;
+            note.textContent = n
+              ? `Added ${n} shops${w ? ` and ${w} walkway blocks` : ''}. Undo (Ctrl Z) to try other settings.`
+              : 'No room left in the ring: lower the depth or clear some blocks.';
+          },
+        }, icon('plus'), 'Add shop ring')),
+      note);
+  }
+
+  /**
+   * What visitors read about a block: how it shows (place, info or hidden), brand, description, notice,
+   * logo, photos, extra details and a link. Folded for blocks that are usually plain (walkways, obstacles…).
+   */
   private detailsSection(id: string) {
     const get = () => store.block(id)!;
+    const b0 = get();
+    const startPoint = isStartPoint(b0.type);
     const brand = this.bind(textField('Brand', () => get().brand ?? '', (v) => store.patchBlock(id, { brand: v }, `brand:${id}`), 'e.g. Café Nomad'));
     const desc = h('textarea', { class: 'input textarea', rows: 3, maxLength: 600, placeholder: 'Opening hours, what it offers…', 'aria-label': 'Description' }) as HTMLTextAreaElement;
     desc.value = get().description ?? '';
@@ -264,8 +570,13 @@ export class Inspector {
       }
     });
     showPreview();
-    return section('Details',
-      brand,
+    const role = this.visitorRoleField(id);
+    const notice = this.bind(textField('Notice', () => get().notice ?? '', (v) => store.patchBlock(id, { notice: v.slice(0, 120) || undefined }, `notice:${id}`),
+      isConnector(b0.type) ? 'e.g. Closed until 20 Dec' : 'e.g. Opens 22 Dec'));
+    const link = this.linkField(id);
+    const children = [
+      role,
+      startPoint ? brand : null,
       h('div', { class: 'field field--stack' }, h('span', { class: 'field__label', text: 'Description' }), desc),
       h('div', { class: 'field img-field' }, h('span', { class: 'field__label', text: 'Logo' }),
         h('div', { class: 'img-field__row' }, preview,
@@ -273,7 +584,85 @@ export class Inspector {
         status),
       h('p', { class: 'empty-note', text: 'Shown on the map label and to visitors. Logos look best square.' }),
       h('div', { class: 'field field--stack' }, h('span', { class: 'field__label', text: 'Photos' }), photoList, photoFile, photoStatus),
-      h('p', { class: 'empty-note', text: 'Shown to visitors on the place card, up to 8.' }));
+      h('p', { class: 'empty-note', text: 'Shown to visitors on the card, up to 8.' }),
+      this.infoRowsField(id),
+      link,
+      notice,
+    ];
+    if (startPoint) return section('Details', ...children);
+    // Plain blocks: folded until they have details, so the inspector stays short.
+    return h('details', { class: 'insp-section insp-fold', open: hasDetails(b0) || b0.visitor === 'info' },
+      h('summary', { class: 'insp-section__title' }, icon('chevron'), 'Details', h('span', { class: 'insp-fold__hint', text: hasDetails(b0) ? '' : 'Name it and add details visitors can tap' })),
+      ...children);
+  }
+
+  /** "Shown to visitors as": Place, Info only or Hidden, with a line saying what that means. */
+  private visitorRoleField(id: string) {
+    const b = store.block(id)!;
+    const opts: { value: VisitorRole; label: string; title: string }[] = [
+      ...(isPlace(b.type) ? [{ value: 'place' as const, label: 'Place', title: 'A destination: listed, searchable, with directions' }] : []),
+      { value: 'info', label: 'Info only', title: 'Visitors can tap it for its details, but it is not a destination' },
+      { value: 'none', label: 'Hidden', title: 'Not tappable for visitors' },
+    ];
+    const hint = h('p', { class: 'field__hint' });
+    const explain: Record<VisitorRole, string> = {
+      place: 'Listed and searchable; visitors get directions here.',
+      info: b.type === 'walkway' ? 'Tap for details. Directions name it when a route walks along it.' : 'Visitors can tap it for details, but it is not a destination.',
+      none: 'Visitors can\'t tap it.',
+    };
+    const field = segmented<VisitorRole>('Visitors', opts, () => visitorRole(store.block(id)!),
+      (v) => store.patchBlock(id, { visitor: v === defaultRole(store.block(id)!) ? undefined : v }));
+    const refresh = () => { field.refresh(); hint.textContent = explain[visitorRole(store.block(id)!)]; };
+    refresh();
+    this.bound.push({ el: field.el, refresh });
+    return h('div', { class: 'field--group' }, field.el, hint);
+  }
+
+  /** Extra details as label → value rows, e.g. "Opening hours" → "10:00–22:00". */
+  private infoRowsField(id: string) {
+    const get = () => store.block(id)!.info ?? [];
+    const set = (rows: InfoRow[], key?: string) => store.patchBlock(id, { info: rows.length ? rows : undefined }, key);
+    const list = h('div', { class: 'info-rows' });
+    const draw = () => {
+      const rows = get();
+      list.replaceChildren(...rows.map((r, i) => {
+        const input = (field: keyof InfoRow, placeholder: string, max: number) => {
+          const el = h('input', { class: 'input', type: 'text', placeholder, maxLength: max, value: r[field], 'aria-label': `${placeholder}, row ${i + 1}` }) as HTMLInputElement;
+          el.addEventListener('input', () => set(get().map((x, j) => (j === i ? { ...x, [field]: el.value } : x)), `info:${id}:${i}:${field}`));
+          return el;
+        };
+        const move = (d: -1 | 1) => { const next = [...get()]; [next[i], next[i + d]] = [next[i + d], next[i]]; set(next); draw(); };
+        return h('div', { class: 'info-row' },
+          input('label', 'Label', 40), input('value', 'Value', 200),
+          h('div', { class: 'info-row__tools' },
+            h('button', { class: 'btn btn--icon btn--ghost btn--xs', type: 'button', disabled: i === 0, 'aria-label': 'Move up', title: 'Move up', onclick: () => move(-1) }, icon('up')),
+            h('button', { class: 'btn btn--icon btn--ghost btn--xs', type: 'button', disabled: i === rows.length - 1, 'aria-label': 'Move down', title: 'Move down', onclick: () => move(1) }, icon('down')),
+            h('button', { class: 'btn btn--icon btn--ghost btn--xs', type: 'button', 'aria-label': 'Remove row', title: 'Remove', onclick: () => { set(get().filter((_, j) => j !== i)); draw(); } }, icon('x'))));
+      }),
+      rows.length < MAX_INFO_ROWS
+        ? h('button', { class: 'btn btn--sm btn--ghost', type: 'button', onclick: () => { set([...get(), { label: '', value: '' }]); draw(); (list.querySelector('.info-row:last-of-type input') as HTMLInputElement | null)?.focus(); } },
+          icon('plus'), rows.length ? 'Add row' : 'Add a detail (opening hours, phone…)')
+        : '');
+    };
+    draw();
+    return h('div', { class: 'field field--stack' }, h('span', { class: 'field__label', text: 'Extra details' }), list);
+  }
+
+  /** Website or menu link: kept only when it is a valid http(s) address. */
+  private linkField(id: string) {
+    const input = h('input', { class: 'input', type: 'url', placeholder: 'https://…', spellcheck: false, value: store.block(id)!.url ?? '' }) as HTMLInputElement;
+    const hint = h('p', { class: 'field__hint' });
+    const check = () => {
+      const v = input.value.trim();
+      const ok = !v || !!safeUrl(v);
+      input.classList.toggle('is-invalid', !ok);
+      hint.textContent = ok ? '' : 'Use a full web address starting with https://';
+      return ok;
+    };
+    input.addEventListener('input', check);
+    input.addEventListener('change', () => { if (check()) store.patchBlock(id, { url: safeUrl(input.value) }); });
+    input.addEventListener('keydown', (e) => e.key === 'Enter' && input.blur());
+    return h('div', { class: 'field field--stack' }, h('span', { class: 'field__label', text: 'Link' }), input, hint);
   }
 
   /** Which of the map's categories a room belongs to (used to group destinations for visitors). */
@@ -408,6 +797,17 @@ export class Inspector {
           numberField('H', () => get().gridH, (v) => store.patchFloor(id, { gridH: v }, `fh:${id}`), { min: 4, max: 500 }))),
       ),
       this.shapeSection(id),
+      section('Walkways',
+        h('div', { class: 'btn-row' },
+          h('button', {
+            class: 'btn btn--sm', type: 'button', title: 'Fill bare floor with walkway and trim walkway hidden under rooms, obstacles, stairs and escalators (T)',
+            onclick: () => runTidy(id),
+          }, icon('walk'), 'Tidy walkways', h('kbd', { text: 'T' }))),
+        this.bind(numberField('Skip gaps under', () => get().walkwayMinGap ?? 0,
+          (v) => store.patchFloor(id, { walkwayMinGap: Math.max(0, Math.round(v)) || undefined }, `fgap:${id}`),
+          { min: 0, max: 400, unit: 'cells' })),
+        h('p', { class: 'empty-note', text: 'Bare patches smaller than this stay bare, such as a planter or a void. 0 fills every gap.' })),
+      f.shape && f.shape.kind !== 'grid' ? this.ringSection(id) : null,
       f.shape && f.shape.kind !== 'grid' ? null : section('Surface',
         h('label', { class: 'toggle' },
           h('input', { type: 'checkbox', checked: f.surface === 'blocks', onchange: (e: Event) => store.patchFloor(id, { surface: (e.target as HTMLInputElement).checked ? 'blocks' : 'grid' }) }),
@@ -501,4 +901,14 @@ async function downscale(file: File, max: number): Promise<Blob> {
   const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/webp', 0.86));
   if (blob && blob.type === 'image/webp') return blob;
   return new Promise<Blob>((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('Could not read image'))), 'image/png'));
+}
+
+/** The role a block has when nothing is chosen (so picking it again clears the override). */
+function defaultRole(b: Block): VisitorRole {
+  return visitorRole({ ...b, visitor: undefined });
+}
+
+/** What a properties clipboard holds, for button titles. */
+function clipWhat(clip: { details?: boolean }) {
+  return clip.details ? 'Look and details' : 'Colour, height, shape and category';
 }

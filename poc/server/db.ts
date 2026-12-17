@@ -70,8 +70,10 @@ for (const [table, col, def] of [
   ['blocks', 'image_id', 'TEXT'],
   ['blocks', 'logo', 'TEXT'],
   ['blocks', 'photos', 'TEXT'],
+  ['blocks', 'form', 'TEXT'],
   ['floors', 'surface', "TEXT NOT NULL DEFAULT 'grid'"],
   ['floors', 'shape', 'TEXT'],
+  ['floors', 'walkway_min_gap', 'INTEGER NOT NULL DEFAULT 0'],
 ] as const) {
   if (!(db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
@@ -122,6 +124,7 @@ export function getMap(id: string): MapData | null {
     .all(id)
     .map((r: any): Floor => ({
       id: r.id, name: r.name, level: r.level, gridW: r.grid_w, gridH: r.grid_h, visible: !!r.visible, onDemand: !!r.on_demand, surface: r.surface === 'blocks' ? 'blocks' : 'grid', shape: r.shape ? JSON.parse(r.shape) : null,
+      ...(r.walkway_min_gap ? { walkwayMinGap: r.walkway_min_gap } : {}),
     }));
   const blocks = db
     .prepare(
@@ -138,6 +141,7 @@ export function getMap(id: string): MapData | null {
       imageId: r.image_id ?? null,
       logo: r.logo ?? null,
       photos: r.photos ? JSON.parse(r.photos) : [],
+      ...(r.form ? JSON.parse(r.form) : {}),
     }));
   return {
     id: m.id,
@@ -147,6 +151,23 @@ export function getMap(id: string): MapData | null {
     blocks,
     updatedAt: m.updated_at,
   };
+}
+
+/** Block outline settings, stored only when they differ from a plain trimmed rectangle. */
+function formJson(b: Block) {
+  const f: Partial<Block> = {};
+  if (b.shape && b.shape !== 'rect') f.shape = b.shape;
+  if (b.shape === 'custom' && b.points?.length) f.points = b.points.map(([u, v]) => [Math.round(u * 1e4) / 1e4, Math.round(v * 1e4) / 1e4]);
+  if (b.radius?.some((r) => r > 0)) f.radius = b.radius;
+  if (b.turn) f.turn = b.turn;
+  if (b.fit === false) f.fit = false;
+  if (b.groupId) f.groupId = b.groupId;
+  if (b.info?.length) f.info = b.info;
+  if (b.url) f.url = b.url;
+  if (b.visitor) f.visitor = b.visitor;
+  if (b.notice) f.notice = b.notice;
+  if (b.closed) f.closed = true;
+  return Object.keys(f).length ? JSON.stringify(f) : null;
 }
 
 /** Replaces the whole map (floors and blocks) in one transaction. */
@@ -159,19 +180,19 @@ export function saveMap(map: MapData): MapData {
     ).run(map.id, map.name, JSON.stringify(map.settings));
     db.prepare('DELETE FROM floors WHERE map_id = ?').run(map.id);
     const insFloor = db.prepare(
-      'INSERT INTO floors (id, map_id, name, level, grid_w, grid_h, visible, sort, on_demand, surface, shape) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO floors (id, map_id, name, level, grid_w, grid_h, visible, sort, on_demand, surface, shape, walkway_min_gap) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
     );
     map.floors.forEach((f, i) =>
-      insFloor.run(f.id, map.id, f.name, f.level, f.gridW, f.gridH, f.visible ? 1 : 0, i, f.onDemand ? 1 : 0, f.surface === 'blocks' ? 'blocks' : 'grid', f.shape ? JSON.stringify(f.shape) : null),
+      insFloor.run(f.id, map.id, f.name, f.level, f.gridW, f.gridH, f.visible ? 1 : 0, i, f.onDemand ? 1 : 0, f.surface === 'blocks' ? 'blocks' : 'grid', f.shape ? JSON.stringify(f.shape) : null, f.walkwayMinGap ?? 0),
     );
     const insBlock = db.prepare(
-      `INSERT INTO blocks (id, floor_id, type, x, y, w, h, height, color, label, link_id, direction, sort, slug, category_id, brand, description, image_id, logo, photos)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO blocks (id, floor_id, type, x, y, w, h, height, color, label, link_id, direction, sort, slug, category_id, brand, description, image_id, logo, photos, form)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     );
     map.blocks.forEach((b, i) =>
       insBlock.run(b.id, b.floorId, b.type, b.x, b.y, b.w, b.h, b.height, b.color, b.label,
         b.linkId, b.direction, i, b.slug ?? null, b.categoryId ?? null, b.brand ?? '', b.description ?? '', b.imageId ?? null,
-        b.logo ?? null, b.photos?.length ? JSON.stringify(b.photos) : null),
+        b.logo ?? null, b.photos?.length ? JSON.stringify(b.photos) : null, formJson(b)),
     );
   });
   return getMap(map.id)!;

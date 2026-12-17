@@ -48,6 +48,8 @@ export class ViewCube {
   onFrame: () => void = () => {};
   onLabels: () => void = () => {};
   readonly labelsBtn = document.createElement('button');
+  /** Editor: the Show filter (block types); hidden on the visitor page. */
+  readonly showBtn = document.createElement('button');
   private cam: CameraController;
 
   constructor(cam: CameraController) {
@@ -81,7 +83,9 @@ export class ViewCube {
     this.labelsBtn.className = 'view-cube__proj';
     this.labelsBtn.textContent = 'Labels';
     this.labelsBtn.addEventListener('click', () => this.onLabels());
-    row.append(this.projBtn, frameBtn, this.labelsBtn);
+    this.showBtn.className = 'view-cube__proj';
+    this.showBtn.textContent = 'Show';
+    row.append(this.projBtn, frameBtn, this.labelsBtn, this.showBtn);
     this.el.appendChild(row);
     this.syncLabel();
 

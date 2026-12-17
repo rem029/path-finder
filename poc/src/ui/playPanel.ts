@@ -1,7 +1,10 @@
 import { findRoute, type RouteStep } from '../core/pathfinder.ts';
 import { store } from '../core/store.ts';
 import { h, icon } from './dom.ts';
-import { isPlace, isStartPoint, logoSrc, type Block } from '../core/types.ts';
+import { hasDetails, isDestination, isStartPoint, logoSrc, safeUrl, visitorRole, type Block } from '../core/types.ts';
+
+/** A block visitors can start a route from: a room, marker or screen they can see. */
+const isStart = (b: Block | null | undefined) => !!b && isStartPoint(b.type) && visitorRole(b) !== 'none';
 import { findBySlug, slugMap } from '../core/slug.ts';
 import { sheetHead } from './inspector.ts';
 
@@ -61,7 +64,7 @@ export class PlayPanel {
     if (store.readOnly) {
       if (id === this.lockedFrom) return;
       if (this.pickingFrom) {
-        if (isStartPoint(store.block(id)?.type ?? 'walkway')) this.setFrom(id);
+        if (isStart(store.block(id))) this.setFrom(id);
         return;
       }
       this.infoId = id;
@@ -73,7 +76,7 @@ export class PlayPanel {
     }
     if (this.lockedFrom) {
       // Screens: every tap picks the destination.
-      if (id !== this.lockedFrom && isPlace(store.block(id)?.type)) {
+      if (id !== this.lockedFrom && isDestination(store.block(id))) {
         this.toId = id;
         this.compute();
       }
@@ -104,10 +107,10 @@ export class PlayPanel {
     this.toId = resolve(this.toId);
     const missing = [raw.from && !this.fromId ? raw.from : null, raw.to && !this.toId ? raw.to : null].filter(Boolean);
     if (missing.length) this.linkNote = `This link names ${missing.map((m) => `“${m}”`).join(' and ')}, which isn’t on this map. Choose from the list instead.`;
-    const isRoom = (id: string | null) => !!id && isPlace(store.block(id)?.type);
-    const isStart = (id: string | null) => !!id && isStartPoint(store.block(id)?.type ?? 'walkway');
-    if (this.lockedFrom && !isStart(this.lockedFrom)) this.lockedFrom = null;
-    if (!isStart(this.fromId)) this.fromId = this.lockedFrom;
+    const isRoom = (id: string | null) => !!id && isDestination(store.block(id));
+    // A screen link stays valid even if the screen itself is hidden from visitors.
+    if (this.lockedFrom && !isStartPoint(store.block(this.lockedFrom)?.type ?? 'walkway')) this.lockedFrom = null;
+    if (!this.fromId || !isStart(store.block(this.fromId))) this.fromId = this.lockedFrom;
     if (!isRoom(this.toId)) this.toId = null;
     if (this.toId && !this.fromId && !this.lockedFrom && store.readOnly) this.guessFrom();
     if (this.lockedFrom) {
@@ -181,7 +184,7 @@ export class PlayPanel {
     if (!to || !store.map) return;
     const floors = store.sortedFloors();
     const level = (id: string) => floors.findIndex((f) => f.id === id);
-    const entrances = store.map.blocks.filter((b) => isStartPoint(b.type) && b.id !== to.id && /entrance|entry|gate/i.test(b.label));
+    const entrances = store.map.blocks.filter((b) => isStart(b) && b.id !== to.id && /entrance|entry|gate/i.test(b.label));
     const cost = (b: Block) => Math.abs(level(b.floorId) - level(to.floorId)) * 1000 + Math.hypot(b.x - to.x, b.y - to.y);
     const best = entrances.sort((a, b) => cost(a) - cost(b))[0];
     if (!best) return;
@@ -224,7 +227,7 @@ export class PlayPanel {
       h('option', { value: '', text: placeholder }),
       ...floors.map((f) => {
         const blocks = store.blocksOn(f.id);
-        const rooms = blocks.filter((b) => isPlace(b.type)).sort(byLabel);
+        const rooms = blocks.filter((b) => isDestination(b)).sort(byLabel);
         const screens = withScreens ? blocks.filter((b) => b.type === 'kiosk').sort(byLabel) : [];
         return rooms.length || screens.length
           ? h('optgroup', { label: f.name },
@@ -293,7 +296,7 @@ export class PlayPanel {
   }
 
   private places() {
-    return (store.map?.blocks ?? []).filter((b) => isPlace(b.type));
+    return (store.map?.blocks ?? []).filter((b) => isDestination(b));
   }
 
   /** Bottom overlay for visitors: browse destinations by category or floor, then follow the route. */
@@ -373,7 +376,7 @@ export class PlayPanel {
   /** Searchable list of starting points: entrances and info screens first, then every place by floor. */
   private fromPicker() {
     // Screens are infrastructure ("Screen 2-1"); visitors describe where they are by places.
-    const starts = (store.map?.blocks ?? []).filter((b) => isPlace(b.type) && b.id !== this.toId);
+    const starts = (store.map?.blocks ?? []).filter((b) => isDestination(b) && b.id !== this.toId);
     const quick = starts.filter((b) => /entrance|entry|gate|info|reception|lobby/i.test(b.label));
     const search = h('input', {
       class: 'input where__search', type: 'search', placeholder: 'Search where you are', value: this.fromQuery,
@@ -538,11 +541,11 @@ export class PlayPanel {
     const floorName = store.floor(b.floorId)?.name ?? '';
     const close = () => { this.infoId = null; this.renderVisitor(); };
     const isHere = b.id === this.fromId;
-    const directions = h('button', {
+    const directions = !isDestination(b) ? null : h('button', {
       class: 'btn btn--primary btn--lg', disabled: isHere,
       onclick: () => { this.infoId = null; this.chooseDest(b.id); },
     }, icon('flag'), isHere ? 'You are here' : 'Directions to here');
-    const startHere = this.lockedFrom ? null : h('button', {
+    const startHere = this.lockedFrom || !isStart(b) ? null : h('button', {
       class: 'btn btn--lg', disabled: isHere,
       onclick: () => {
         this.infoId = null;
@@ -564,7 +567,7 @@ export class PlayPanel {
       h('button', { class: 'btn btn--icon btn--ghost', title: 'Close', 'aria-label': 'Close', onclick: close }, icon('down')));
     this.el.replaceChildren(head, h('div', { class: 'where__body' },
       this.placeCard(b, { title: false }),
-      h('div', { class: 'info-actions' }, directions, startHere),
+      h('div', { class: 'info-actions', hidden: !directions && !startHere }, directions, startHere),
       store.route?.found && this.toId && this.toId !== b.id
         ? h('button', { class: 'linklike info-back', onclick: close }, `Back to the route to ${store.block(this.toId)?.label ?? 'your destination'}`)
         : null));
@@ -572,25 +575,36 @@ export class PlayPanel {
 
   private placeCard(b: Block | null, opts: { title?: boolean; photos?: boolean } = {}) {
     const { title = true } = opts;
-    const logo = b && logoSrc(b);
-    const photos = opts.photos === false ? [] : b?.photos ?? [];
-    const brand = b?.brand && b.brand !== b.label ? b.brand : '';
-    if (!b || (!logo && !photos.length && !b.description && !brand)) return null;
+    if (!b || !hasDetails(b)) return null;
+    const logo = logoSrc(b);
+    const photos = opts.photos === false ? [] : b.photos ?? [];
+    const brand = b.brand && b.brand !== b.label ? b.brand : '';
     const cat = this.categories().find((c) => c.id === b.categoryId);
     // Without a title the header above already names the place, its category and floor.
     const meta = (title ? [brand, cat?.name ?? '', store.floor(b.floorId)?.name ?? ''] : [brand]).filter(Boolean).join(' · ');
-    const card = h('div', { class: `place-card${title ? '' : ' place-card--bare'}` },
-      logo ? h('img', { class: 'place-card__img', src: logo, alt: '' }) : null,
-      h('div', { class: 'place-card__text' },
-        title ? h('strong', { text: b.label }) : null,
-        meta ? h('span', { class: 'muted', text: meta }) : null,
-        b.description ? h('p', { text: b.description }) : null));
-    if (!photos.length) return card;
-    const gallery = h('div', { class: 'photo-strip', role: 'list', 'aria-label': `Photos of ${b.label}` },
-      ...photos.map((p, i) => h('figure', { class: 'photo-strip__item', role: 'listitem' },
-        h('img', { src: p.src, alt: `${b.label}, photo ${i + 1}`, loading: 'lazy' }),
-        p.credit ? h('figcaption', { text: p.credit }) : null)));
-    return h('div', { class: 'place-media' }, gallery, card);
+    const card = logo || b.description || meta || title
+      ? h('div', { class: `place-card${title ? '' : ' place-card--bare'}` },
+        logo ? h('img', { class: 'place-card__img', src: logo, alt: '' }) : null,
+        h('div', { class: 'place-card__text' },
+          title ? h('strong', { text: b.label }) : null,
+          meta ? h('span', { class: 'muted', text: meta }) : null,
+          b.description ? h('p', { text: b.description }) : null))
+      : null;
+    const gallery = photos.length
+      ? h('div', { class: 'photo-strip', role: 'list', 'aria-label': `Photos of ${b.label}` },
+        ...photos.map((p, i) => h('figure', { class: 'photo-strip__item', role: 'listitem' },
+          h('img', { src: p.src, alt: `${b.label}, photo ${i + 1}`, loading: 'lazy' }),
+          p.credit ? h('figcaption', { text: p.credit }) : null)))
+      : null;
+    const notice = b.notice || (b.closed ? 'Closed' : '');
+    const rows = (b.info ?? []).filter((r) => r.label || r.value);
+    const url = safeUrl(b.url);
+    return h('div', { class: 'place-media' },
+      notice ? h('div', { class: 'card-notice', role: 'note' }, icon('alert'), h('span', { text: notice })) : null,
+      gallery,
+      card,
+      rows.length ? h('dl', { class: 'card-info' }, ...rows.flatMap((r) => [h('dt', { text: r.label }), h('dd', { text: r.value })])) : null,
+      url ? h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer' }, icon('external'), new URL(url).hostname.replace(/^www\./, '')) : null);
   }
 
   private colorOf(b: Block) {
@@ -624,12 +638,14 @@ export class PlayPanel {
           ? stepItem('pin', 'from', 'Start here', `${s.label.replace(/^You are here · /, '')} · ${floorName(s.floorId)}`, focus('block', store.route!.fromId))
           : stepItem('pin', 'from', `Start at ${s.label}`, floorName(s.floorId), focus('block', store.route!.fromId));
       case 'walk':
-        return stepItem('walk', 'walk', `Walk ${Math.round(s.distance)} m`, floorName(s.floorId), focus('floor', s.floorId));
+        return s.along
+          ? stepItem('walk', 'walk', `Walk ${Math.round(s.distance)} m along ${s.along.label}`, floorName(s.floorId), focus('block', s.along.blockId))
+          : stepItem('walk', 'walk', `Walk ${Math.round(s.distance)} m`, floorName(s.floorId), focus('floor', s.floorId));
       case 'connector':
         return stepItem(s.type === 'stairs' ? 'stairs' : 'escalator', 'conn',
           // Labels like "Atrium escalator (up)" already say the direction.
           /\b(up|down)\b/i.test(s.label) ? `Take ${s.label} to ${floorName(s.toFloorId)}` : `Take ${s.label} ${s.up ? 'up' : 'down'} to ${floorName(s.toFloorId)}`,
-          s.type === 'stairs' ? 'Stairs' : 'Escalator', focus('block', s.blockId));
+          s.type === 'stairs' ? 'Stairs' : 'Escalator', focus('block', s.blockId), s.notice);
       case 'arrive':
         return stepItem('flag', 'to', `Arrive at ${s.label}`, floorName(s.floorId), focus('block', store.route!.toId));
     }
@@ -640,9 +656,10 @@ function stat(value: string, label: string) {
   return h('div', { class: 'stat' }, h('strong', { text: value }), h('span', { text: label }));
 }
 
-function stepItem(ic: Parameters<typeof icon>[0], kind: string, title: string, sub: string, onclick: () => void) {
+function stepItem(ic: Parameters<typeof icon>[0], kind: string, title: string, sub: string, onclick: () => void, notice?: string) {
   return h('li', {},
     h('button', { class: `route-step route-step--${kind}`, onclick, title: 'Show on the map' },
       h('span', { class: 'route-step__icon' }, icon(ic)),
-      h('span', { class: 'route-step__text' }, h('strong', { text: title }), h('span', { class: 'muted', text: sub }))));
+      h('span', { class: 'route-step__text' }, h('strong', { text: title }), h('span', { class: 'muted', text: sub }),
+        notice ? h('span', { class: 'route-step__notice' }, icon('alert'), notice) : null)));
 }

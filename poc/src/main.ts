@@ -10,6 +10,7 @@ import { h } from './ui/dom.ts';
 import { FloorToggle } from './ui/floorToggle.ts';
 import { bindShortcuts } from './ui/shortcuts.ts';
 import { Toolbar } from './ui/toolbar.ts';
+import { TidyBadge } from './ui/tidyBadge.ts';
 import type { VisitorCamera } from './core/types.ts';
 import { applyTheme, themeOf } from './core/theme.ts';
 import { closeOverlays, layoutMode, restorePanels } from './ui/layout.ts';
@@ -53,6 +54,7 @@ const inspector = store.readOnly ? null : new Inspector($('inspector'));
 if (!store.readOnly) {
   new Hierarchy($('hierarchy'));
   new Palette($('palette'), $('hint'));
+  $('viewport').append(new TidyBadge(viewport.mapView).el);
 } else {
   const coarse = window.matchMedia('(pointer: coarse)').matches;
   $('hint').textContent = coarse

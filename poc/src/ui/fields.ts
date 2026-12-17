@@ -1,4 +1,4 @@
-import { h } from './dom.ts';
+import { h, icon } from './dom.ts';
 
 /** A value-bound form control: `refresh()` pulls the latest value unless the user is editing it. */
 export interface Bound {
@@ -70,9 +70,42 @@ export function numberField(
   });
 
   const fmt = (v: number) => String(Math.round(v * 100) / 100);
-  const refresh = () => { if (document.activeElement !== input) input.value = fmt(get()); };
+  const refresh = () => {
+    if (document.activeElement !== input) input.value = fmt(get());
+    const v = get();
+    up.disabled = v >= max;
+    down.disabled = v <= min;
+  };
+
+  // Up and down buttons: click for one step, hold to keep stepping (Shift: 10 steps).
+  const stepper = (dir: 1 | -1, label: string) => {
+    const b = h('button', { class: 'num-step', type: 'button', tabindex: '-1', 'aria-label': `${label} ${dir > 0 ? 'up' : 'down'}`, title: dir > 0 ? 'Increase' : 'Decrease' },
+      icon(dir > 0 ? 'up' : 'down')) as HTMLButtonElement;
+    let timer = 0;
+    const bump = (shift: boolean) => { set(clamp(get() + dir * step * (shift ? 10 : 1))); input.value = fmt(get()); refresh(); };
+    const stop = () => { clearTimeout(timer); timer = 0; };
+    b.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      bump(e.shiftKey);
+      const repeat = (delay: number) => { timer = window.setTimeout(() => { bump(e.shiftKey); repeat(Math.max(40, delay * 0.85)); }, delay); };
+      repeat(380);
+    });
+    for (const ev of ['pointerup', 'pointerleave', 'pointercancel'] as const) b.addEventListener(ev, stop);
+    return b;
+  };
+  const up = stepper(1, label), down = stepper(-1, label);
+  input.addEventListener('keydown', (e) => {
+    // Arrow keys already step a number input; Shift steps by ten.
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.shiftKey) {
+      e.preventDefault();
+      set(clamp(get() + (e.key === 'ArrowUp' ? 10 : -10) * step));
+      input.value = fmt(get());
+    }
+  });
   refresh();
-  const control = opts.unit ? h('div', { class: 'input-unit' }, input, h('span', { text: opts.unit })) : input;
+  const num = h('div', { class: 'num' }, input, h('div', { class: 'num__steps' }, up, down));
+  const control = opts.unit ? h('div', { class: 'input-unit' }, num, h('span', { text: opts.unit })) : num;
   return { el: row(lab, control), refresh };
 }
 

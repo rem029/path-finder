@@ -1,0 +1,80 @@
+# path-finder (Wayfinder): notes for Claude
+
+Multi-floor map builder with way finding: an editor to lay out floors and blocks (rooms, walkways, stairs,
+escalators, screens, markers), and a public visitor page that finds routes across floors.
+`docs/` at the repo root is the planning folder: plans, decisions and other project docs, shared by every
+part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host context: `/config/CLAUDE.md`.
+
+## Rules from the user
+- **Plan first, in `docs/`.** Bigger changes get a numbered folder `docs/plans/<number>-<name>/` with `plan.md`
+  (goal, how it fits the model, build order, open questions) and a row in the README index before any code.
+  Ask before starting each plan. When a plan is built, set its status in `plan.md`, write `result.md`
+  (what was built, "Decisions (as built)", the demo) and publish a demo map for it.
+- **KISS.** Straightforward and easy to debug. No abstraction for its own sake; some duplication is fine
+  if each file stays readable. Explicit over clever, small modules, typed contracts at boundaries.
+- **Editor = a minimal Unity**: scene camera (orbit, pan, fly, focus), hierarchy, inspector, gizmos,
+  Play = way finding. It must stay easy to use. Don't add features beyond blocks, floors and way finding
+  without asking.
+- **Visitors come first**: mobile-first, plain words, nothing editor-only on the visitor page.
+- UI text is short and plain. Say what something does, not how it works.
+- Design reviews and polish go through the impeccable plugin (snapshots in `poc/.impeccable/`, not in git).
+- **Remind about context**: after finishing a feature or plan step in a long session, end the reply with
+  one line: `/compact` when the next work is related, `/clear` (after committing or noting the state in
+  `docs/` or memory) when switching to something unrelated.
+- Commit only when asked. Branch off `main` first; `main` changes reach GitHub through PRs.
+- Demo content is made up: no real brands, people or places, and no recreations of existing products.
+
+## Security (this server is public)
+- The dev server listens on `0.0.0.0:3025` → https://c.app.rem029.com. Anything it serves is public.
+- The editor has no login yet: never put secrets, debug endpoints or admin-only data in it.
+- Visitors only ever get the published snapshot (`/api/public/:publishId`), never the editable map or its id.
+- Every map that reaches the server goes through `server/validate.ts` (`parseMap`): coerce, clamp and drop
+  unknown values. Links are http(s) only (`safeUrl`), images only our own (`isMediaSrc`), uploads are
+  sniffed by magic bytes. Untrusted text is rendered with `textContent` (the `h()` `text` prop), never `html`.
+- Never commit `.env`, `data/*.db*` or `public/media/`.
+
+## Layout (all code lives in `poc/`)
+- Stack: Vite + vanilla TypeScript + three.js. A Hono API runs inside the Vite process (`vite.config.ts`
+  mounts `server/api.ts` on `/api/*`). SQLite through `node:sqlite`. Node runs `.ts` directly.
+- `src/core/`: `types.ts` (the data model: `MapData` → `floors[]`, `blocks[]`; type defaults and helpers
+  such as `visitorRole`, `isDestination`), `store.ts` (editor state, selection, undo, clipboards, actions),
+  `pathfinder.ts` (A* over per-floor cell grids, joined by linked stairs and escalators; builds the
+  directions), `blockShape.ts` / `shape.ts` / `ring.ts` (block and floor outlines), `slug.ts` (link names),
+  `walkways.ts` (gaps and walkway under blocks, for Tidy walkways), `theme.ts` (per-map themes), `api.ts` (fetch client).
+- `src/scene/`: `mapView.ts` (meshes, labels, highlight, `pickables()`), `editorTools.ts` (picking,
+  drawing, gizmo), `viewport.ts`, `cameraController.ts`, `routeView.ts`, `viewCube.ts`.
+- `src/ui/`: `inspector.ts` (right panel), `hierarchy.ts`, `playPanel.ts` (Play panel and the visitor
+  "Where to?" sheet), `toolbar.ts`, `palette.ts`, `shortcuts.ts`, `fields.ts` (bound form controls),
+  `dom.ts` (`h()`, icons, toast). `style.css` holds every style.
+- `server/`: `api.ts` (routes), `db.ts` (tables and add-only migrations; extra block fields go in the JSON
+  `form` column via `formJson`), `validate.ts`, `seed.ts` + `*Seed.ts` (demo maps), `media.ts`, `prod.ts`.
+- `src/main.ts`: `/v/<publishId>` (optionally `/v/<publishId>/<screen>`) opens the read-only visitor view;
+  anything else opens the editor.
+
+## Adding to the model
+- A new block or map field touches four places: `types.ts` (with a doc comment), `validate.ts` (limits),
+  `db.ts` `formJson` (store only when set), and the inspector. Old maps must load unchanged: absent = old
+  behaviour.
+- Database migrations only add (new tables or columns, never drop or rename).
+- Every editor change goes through one `store.update` so a single Ctrl Z undoes it.
+
+## Run / debug
+- Dev server: tmux session `wayfinder`, `npm run dev` in `poc/` (port 3025, HMR through the public URL).
+  Changing `server/*.ts` restarts it by itself. Check the port with `netstat -ltnp` before starting another.
+- `npm run typecheck` (in `poc/`) before calling something done; `npm run build` for a production build.
+- Quick logic checks: a script in the scratchpad that imports `server/*Seed.ts`, `server/validate.ts` and
+  `src/core/pathfinder.ts` and prints routes (`node script.ts`).
+- Demo maps are seeded only into an empty DB. To add one to the running app: `POST /api/maps` →
+  `PUT /api/maps/:id` with the map → `POST /api/maps/:id/publish {slug}` (via `http://127.0.0.1:3025/api`).
+- Demo media (logos, photos with credits) lives in `public/media/` with `manifest.json`
+  (`"<map name>::<label>"` → files), not in git. Reuse existing licensed photos; keep their credits.
+- Browser checks: use the public URL. The editor keeps the open map in localStorage `wayfinder:map`;
+  put the user's value back after a test.
+
+## Demos (published)
+`/v/demo-office`, `/v/demo-mall`, `/v/demo-theme-park`, `/v/demo-oasis`, `/v/demo-food-hall` (plan 01: groups),
+`/v/demo-souq` (plan 02: details on every block), `/v/demo-build-helpers` (plan 04: tidy walkways, Show menu).
+
+## Next
+Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (next).
+See `docs/plans/README.md` for the status of each.

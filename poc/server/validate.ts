@@ -1,5 +1,6 @@
-import type { Block, CameraView, Floor, MapData } from '../src/core/types.ts';
-import { BLOCK_TYPES, DEFAULT_SETTINGS, isMediaSrc, VISITOR_CAMERAS } from '../src/core/types.ts';
+import type { Block, BlockGroup, CameraView, Floor, MapData } from '../src/core/types.ts';
+import { BLOCK_SHAPE_VALUES, BLOCK_TYPES, DEFAULT_SETTINGS, isConnector, isMediaSrc, MAX_INFO_ROWS, safeUrl, VISITOR_CAMERAS, VISITOR_ROLES } from '../src/core/types.ts';
+import type { InfoRow } from '../src/core/types.ts';
 import type { FloorShape } from '../src/core/types.ts';
 import { slugify } from '../src/core/slug.ts';
 import type { MapTheme } from '../src/core/theme.ts';
@@ -59,6 +60,7 @@ export function parseMap(id: string, body: any): MapData {
     onDemand: f.onDemand === true,
     surface: f.surface === 'blocks' ? 'blocks' : 'grid',
     shape: parseShape(f.shape),
+    ...(int(f.walkwayMinGap, 0, 400, 0) ? { walkwayMinGap: int(f.walkwayMinGap, 0, 400, 0) } : {}),
   }));
   const floorIds = new Set(floors.map((f) => f.id));
   if (floors.some((f) => !f.id) || floorIds.size !== floors.length) throw new Error('Floor ids must be unique');
@@ -74,6 +76,13 @@ export function parseMap(id: string, body: any): MapData {
       w: int(b.w, 1, MAX_GRID, 1),
       h: int(b.h, 1, MAX_GRID, 1),
       height: num(b.height, 0.01, 50, 1),
+      shape: BLOCK_SHAPE_VALUES.includes(b.shape) && (b.shape !== 'custom' || (Array.isArray(b.points) && b.points.length >= 3)) ? b.shape : 'rect',
+      radius: Array.isArray(b.radius) ? [0, 1, 2, 3].map((i) => num(b.radius[i], 0, MAX_GRID, 0)) : [0, 0, 0, 0],
+      turn: int(b.turn, 0, 3, 0),
+      ...(b.shape === 'custom' && Array.isArray(b.points) && b.points.length >= 3
+        ? { points: b.points.slice(0, 400).map((p: any) => [num(p?.[0], 0, 1, 0), num(p?.[1], 0, 1, 0)] as [number, number]) }
+        : {}),
+      fit: b.fit !== false,
       color: color(b.color),
       label: str(b.label, 80),
       linkId: b.linkId ? str(b.linkId, 64) : null,
@@ -89,11 +98,33 @@ export function parseMap(id: string, body: any): MapData {
         .slice(0, 8)
         .map((p: any) => ({ src: p.src, ...(typeof p.credit === 'string' && p.credit.trim() ? { credit: str(p.credit, 200).trim() } : {}) })),
     };
+    if (typeof b.groupId === 'string' && b.groupId) block.groupId = str(b.groupId, 64);
+    // Details any block can carry (plan 02); stored only when set.
+    const info = (Array.isArray(b.info) ? b.info : []).slice(0, MAX_INFO_ROWS)
+      .map((r: any) => ({ label: str(r?.label, 40).trim(), value: str(r?.value, 200).trim() }))
+      .filter((r: InfoRow) => r.label || r.value);
+    if (info.length) block.info = info;
+    const url = safeUrl(b.url);
+    if (url) block.url = url;
+    if (VISITOR_ROLES.includes(b.visitor)) block.visitor = b.visitor;
+    const notice = str(b.notice, 120).trim();
+    if (notice) block.notice = notice;
+    if (b.closed === true && isConnector(block.type)) block.closed = true;
     if (!block.id || blockIds.has(block.id)) throw new Error('Block ids must be unique');
     if (!floorIds.has(block.floorId)) throw new Error(`Block ${block.id} references an unknown floor`);
     blockIds.add(block.id);
     return block;
   });
+
+  // Groups: on a known floor, unique, and only kept while they hold blocks on that same floor.
+  const groupIds = new Set<string>();
+  const groups: BlockGroup[] = (Array.isArray(s.groups) ? s.groups : []).slice(0, 1000)
+    .map((g: any) => ({ id: str(g?.id, 64), name: str(g?.name, 60).trim() || 'Group', floorId: str(g?.floorId, 64), ...(g?.hidden === true ? { hidden: true } : {}) }))
+    .filter((g: BlockGroup) => g.id && floorIds.has(g.floorId) && !groupIds.has(g.id) && groupIds.add(g.id));
+  const groupFloor = new Map(groups.map((g) => [g.id, g.floorId]));
+  for (const b of blocks) if (b.groupId && groupFloor.get(b.groupId) !== b.floorId) delete b.groupId;
+  const used = new Set(blocks.map((b) => b.groupId).filter(Boolean));
+  const liveGroups = groups.filter((g) => used.has(g.id));
 
   return {
     id,
@@ -105,6 +136,7 @@ export function parseMap(id: string, body: any): MapData {
       categories,
       visitor,
       ...(theme ? { theme } : {}),
+      ...(liveGroups.length ? { groups: liveGroups } : {}),
     },
     floors,
     blocks,
@@ -150,5 +182,7 @@ function parseShape(s: any): FloorShape | null {
     kind: s.kind, cx: n(s.cx, -MAX_GRID, MAX_GRID * 2, 0), cy: n(s.cy, -MAX_GRID, MAX_GRID * 2, 0),
     w: n(s.w, 1, MAX_GRID * 2, 10), h: n(s.h, 1, MAX_GRID * 2, 10), rotation: n(s.rotation, -360, 360, 0), radius: n(s.radius, 0, MAX_GRID, 0),
     holeW: n(s.holeW, 0, MAX_GRID * 2, 0), holeH: n(s.holeH, 0, MAX_GRID * 2, 0), holeX: n(s.holeX, -MAX_GRID, MAX_GRID, 0), holeY: n(s.holeY, -MAX_GRID, MAX_GRID, 0),
+    ...(s.trim === false ? { trim: false } : {}),
+    ...(Array.isArray(s.radii) && s.radii.length === 4 ? { radii: s.radii.map((r: unknown) => n(r, 0, MAX_GRID, 0)) as [number, number, number, number] } : {}),
   };
 }
