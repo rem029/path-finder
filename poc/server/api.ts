@@ -16,6 +16,12 @@ app.post('/maps/:id/images', async (c) => {
   return c.json({ id: repo.saveImage(c.req.param('id'), data) }, 201);
 });
 
+// Font files for a map's theme: raw body, sniffed and size-limited server-side.
+app.post('/maps/:id/fonts', async (c) => {
+  const data = new Uint8Array(await c.req.arrayBuffer());
+  return c.json({ id: repo.saveFont(c.req.param('id'), data) }, 201);
+});
+
 app.get('/images/:id', (c) => {
   const img = repo.getImage(c.req.param('id'));
   if (!img) return c.json({ error: 'Image not found' }, 404);

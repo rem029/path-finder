@@ -157,7 +157,11 @@ export class EditorTools {
       else this.preview.visible = false;
       return;
     }
-    if (!this.gizmo.axis) this.view.setHover(this.pickBlock(e));
+    if (this.gizmo.axis) return;
+    const hit = this.pickBlock(e);
+    this.view.setHover(hit);
+    // Play mode: places are clickable, so say so.
+    if (store.mode === 'play') this.dom.style.cursor = hit ? 'pointer' : '';
   };
 
   private onUp = (e: PointerEvent) => {

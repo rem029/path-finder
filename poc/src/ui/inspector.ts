@@ -9,6 +9,7 @@ import { hasSlug, slugMap, slugify } from '../core/slug.ts';
 import { h, icon } from './dom.ts';
 import type { Bound } from './fields.ts';
 import { colorField, numberField, pairField, section, segmented, selectField, textField } from './fields.ts';
+import { themeSection } from './themeSection.ts';
 
 const TYPE_LABEL: Record<BlockType, string> = {
   room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', stairs: 'Stairs', escalator: 'Escalator', kiosk: 'Screen', marker: 'Marker',
@@ -446,6 +447,7 @@ export class Inspector {
         this.bind(numberField('Cell size', () => store.map!.settings.cellSize,
           (v) => store.update((m) => (m.settings.cellSize = v), { coalesce: 'cs' }), { min: 0.1, max: 100, step: 0.1, unit: 'm' })),
       ),
+      themeSection((b) => this.bind(b)),
       this.categoriesSection(),
       section('Getting started',
         h('ol', { class: 'steps-help' },

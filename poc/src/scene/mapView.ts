@@ -7,6 +7,22 @@ import type { FloorShape } from '../core/types.ts';
 import { store } from '../core/store.ts';
 import type { Block, BlockType, Floor } from '../core/types.ts';
 import { isConnector, isPoint, isStartPoint, logoSrc } from '../core/types.ts';
+import { blockColor, contrast, mix, themeOf } from '../core/theme.ts';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+
+/** all: every visible floor · floor: the current floor only · off: only route, selection and "you are here". */
+export type LabelMode = 'all' | 'floor' | 'off';
+export const LABEL_MODES: { value: LabelMode; label: string; hint: string }[] = [
+  { value: 'floor', label: 'Current floor', hint: 'Labels on the floor you are looking at' },
+  { value: 'all', label: 'All floors', hint: 'Labels on every floor shown' },
+  { value: 'off', label: 'Off', hint: 'Only the route and the selected place' },
+];
+const readLabelMode = (): LabelMode => {
+  const v = localStorage.getItem('wayfinder:labels');
+  return v === 'all' || v === 'off' ? v : 'floor';
+};
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1).translate(0.5, 0.5, 0.5);
 const UNIT_EDGES = new THREE.EdgesGeometry(UNIT_BOX);
@@ -72,17 +88,55 @@ export class MapView {
   private selectedId: string | null = null;
   private hoverId: string | null = null;
   private selectionEdges: THREE.LineSegments;
+  /** Floor outline colour under the map's theme (the active floor is highlighted in the editor). */
+  private outlineColor = '#5a5f6a';
   /** In play mode, floors not on the route are dimmed. */
   routeFloors: Set<string> | null = null;
   /** In play mode with a route, only these blocks keep their labels. */
   routeLabels: Set<string> | null = null;
-  /** Scene labels on or off (saved per browser). Route and selection labels stay when off. */
-  showLabels = localStorage.getItem('wayfinder:labels') !== 'off';
+  /** Which labels show (saved per browser). Route, selection and highlight labels always stay. */
+  labelMode: LabelMode = readLabelMode();
+  get showLabels() { return this.labelMode !== 'off'; }
 
-  setShowLabels(on: boolean) {
-    this.showLabels = on;
-    localStorage.setItem('wayfinder:labels', on ? 'on' : 'off');
+  setLabelMode(mode: LabelMode) {
+    this.labelMode = mode;
+    localStorage.setItem('wayfinder:labels', mode);
     this.applyStyles();
+  }
+
+  /** Play mode: the place being looked at, drawn with a thick pulsing outline. */
+  private highlightId: string | null = null;
+  private highlightMat = new LineMaterial({ color: 0x4c9bff, linewidth: 3.5, depthTest: false, transparent: true });
+  private highlightEdges = new LineSegments2(new LineSegmentsGeometry().fromEdgesGeometry(UNIT_EDGES), this.highlightMat);
+
+  setResolution(w: number, h: number) {
+    this.highlightMat.resolution.set(w, h);
+  }
+
+  setHighlight(id: string | null) {
+    const prev = this.highlightId && this.blockMeshes.get(this.highlightId);
+    if (prev) this.resetEmissive(this.highlightId!);
+    this.highlightId = id;
+    this.highlightEdges.removeFromParent();
+    this.labels.forEach((l, bid) => l.element.classList.toggle('is-highlight', bid === id));
+    const mesh = id ? this.blockMeshes.get(id) : null;
+    if (mesh) mesh.add(this.highlightEdges);
+    this.applyStyles();
+  }
+
+  /** Called every frame: the highlighted place gently brightens and dims. */
+  tick(time: number) {
+    const mesh = this.highlightId ? this.blockMeshes.get(this.highlightId) : null;
+    if (!mesh) return;
+    const k = 0.14 + 0.1 * Math.sin(time * 3.2);
+    (mesh.material as THREE.MeshStandardMaterial).emissive.setRGB(k, k, k);
+    this.highlightMat.opacity = 0.75 + 0.25 * Math.sin(time * 3.2);
+  }
+
+  private resetEmissive(id: string) {
+    const mesh = this.blockMeshes.get(id);
+    const b = store.block(id);
+    if (mesh) (mesh.material as THREE.MeshStandardMaterial).emissive.set(b && isPoint(b.type) ? b.color : 0x000000);
   }
 
   constructor() {
@@ -108,6 +162,12 @@ export class MapView {
     for (const floor of map.floors) this.buildFloor(floor);
     for (const block of map.blocks) this.buildBlock(block);
     this.buildLinks();
+    const t = themeOf(map.settings.theme);
+    this.highlightMat.color.set(contrast(t.primary, t.ground) >= 3 ? t.primary : t.secondary);
+    // Meshes were rebuilt: re-attach the outline to the new one.
+    const hl = this.highlightId;
+    this.highlightId = null;
+    this.setHighlight(hl && this.blockMeshes.has(hl) ? hl : null);
     this.applyStyles();
     this.setSelected(this.selectedId);
   }
@@ -138,13 +198,15 @@ export class MapView {
     const slabGeo = shape ? shapedSlab(shape)
       : floor.surface === 'blocks' ? footprintSlab(floor) : new THREE.BoxGeometry(floor.gridW, SLAB_THICKNESS, floor.gridH)
         .translate(floor.gridW / 2, -SLAB_THICKNESS / 2 - 0.005, floor.gridH / 2);
-    const slab = new THREE.Mesh(slabGeo, new THREE.MeshStandardMaterial({ color: 0x2e3136, roughness: 0.95 }));
+    const theme = themeOf(store.map?.settings.theme);
+    this.outlineColor = mix(theme.floor, theme.text, 0.28);
+    const slab = new THREE.Mesh(slabGeo, new THREE.MeshStandardMaterial({ color: theme.floor, roughness: 0.95 }));
     slab.receiveShadow = true;
     slab.userData.floorId = floor.id;
 
     const grid = new THREE.LineSegments(
       gridLines(floor.gridW, floor.gridH),
-      new THREE.LineBasicMaterial({ color: 0x4a4e57, transparent: true, opacity: 0.55 }),
+      new THREE.LineBasicMaterial({ color: mix(theme.floor, theme.text, 0.16), transparent: true, opacity: 0.55 }),
     );
     grid.position.y = 0.002;
     if (shape) clipToShape(grid.material as THREE.Material, shape);
@@ -154,7 +216,7 @@ export class MapView {
       shape ? shapeEdges(shape) : new THREE.EdgesGeometry(floor.surface === 'blocks'
         ? new THREE.PlaneGeometry(floor.gridW, floor.gridH).rotateX(-Math.PI / 2).translate(floor.gridW / 2, -0.01, floor.gridH / 2)
         : slabGeo),
-      new THREE.LineBasicMaterial({ color: 0x5a5f6a, transparent: true }),
+      new THREE.LineBasicMaterial({ color: this.outlineColor, transparent: true }),
     );
 
     const tagEl = document.createElement('div');
@@ -174,7 +236,7 @@ export class MapView {
     if (!floor) return;
     const flat = b.type === 'walkway';
     const mat = new THREE.MeshStandardMaterial({
-      color: b.color,
+      color: blockColor(themeOf(store.map?.settings.theme), b.type, b.color),
       roughness: flat ? 1 : 0.75,
       metalness: 0,
     });
@@ -263,7 +325,7 @@ export class MapView {
       f.grid.visible = editing && active;
       f.tag.visible = visible && !dim;
       f.tag.element.classList.toggle('is-active', editing && active);
-      (f.outline.material as THREE.LineBasicMaterial).color.set(editing && active ? 0x4c9bff : 0x5a5f6a);
+      (f.outline.material as THREE.LineBasicMaterial).color.set(editing && active ? 0x4c9bff : this.outlineColor);
       setOpacity(f.slab.material as THREE.Material, dim ? 0.12 : editing ? 0.92 : 0.4);
       (f.outline.material as THREE.LineBasicMaterial).opacity = dim ? 0.35 : 1;
       f.group.children.forEach((child) => {
@@ -273,14 +335,18 @@ export class MapView {
         }
       });
     }
+    // "Current floor": the active floor, or the top visible floor if the active one is hidden.
+    const shown = store.sortedFloors().filter((f) => f.visible);
+    const current = shown.some((f) => f.id === store.activeFloorId) ? store.activeFloorId : shown[shown.length - 1]?.id ?? null;
     for (const [id, label] of this.labels) {
       const b = store.block(id);
-      const dim = !b || (editing ? b.floorId !== store.activeFloorId : !!this.routeFloors && !this.routeFloors.has(b.floorId));
+      const routeDim = !editing && !!b && !!this.routeFloors && !this.routeFloors.has(b.floorId);
       const offRoute = !editing && !!this.routeLabels && !this.routeLabels.has(id);
-      // With labels off, keep the ones that explain what you're looking at: the route, the selection, "You are here".
-      const keep = editing ? id === this.selectedId
-        : (!!this.routeLabels && this.routeLabels.has(id)) || (!!b && b.type === 'kiosk' && b.label.startsWith('You are here'));
-      label.visible = !!b && !dim && !offRoute && !!store.floor(b.floorId)?.visible && (this.showLabels || keep);
+      // Always kept: what explains what you're looking at (route, selection, highlight, "You are here").
+      const keep = id === this.highlightId || (editing ? id === this.selectedId
+        : (!!this.routeLabels && this.routeLabels.has(id)) || (!!b && b.type === 'kiosk' && b.label.startsWith('You are here')));
+      const byMode = this.labelMode === 'all' || (this.labelMode === 'floor' && b?.floorId === current);
+      label.visible = !!b && !routeDim && !offRoute && !!store.floor(b.floorId)?.visible && (byMode || keep);
     }
     this.links.children.forEach((line) => {
       const [a, b] = line.userData.floors as string[];

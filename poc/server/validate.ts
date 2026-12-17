@@ -2,6 +2,8 @@ import type { Block, CameraView, Floor, MapData } from '../src/core/types.ts';
 import { BLOCK_TYPES, DEFAULT_SETTINGS, isMediaSrc, VISITOR_CAMERAS } from '../src/core/types.ts';
 import type { FloorShape } from '../src/core/types.ts';
 import { slugify } from '../src/core/slug.ts';
+import type { MapTheme } from '../src/core/theme.ts';
+import { BLOCK_STYLES, DEFAULT_THEME, isKnownFont, THEME_MODES, THEME_PRESETS } from '../src/core/theme.ts';
 
 const MAX_FLOORS = 50;
 const MAX_BLOCKS = 5000;
@@ -39,6 +41,8 @@ export function parseMap(id: string, body: any): MapData {
   const vs = s.visitor ?? {};
   const startIdx = Number.isInteger(vs.start) && vs.start >= 0 && vs.start < views.length && views[vs.start].visitor ? vs.start : null;
   const visitor = { camera: VISITOR_CAMERAS.includes(vs.camera) ? vs.camera : 'free', start: startIdx } as const;
+
+  const theme = parseTheme(s.theme);
 
   const categories = (Array.isArray(s.categories) ? s.categories : []).slice(0, 40)
     .map((c: any) => ({ id: str(c?.id, 64), name: str(c?.name, 40, 'Category').trim() || 'Category', color: color(c?.color) }))
@@ -100,9 +104,42 @@ export function parseMap(id: string, body: any): MapData {
       views,
       categories,
       visitor,
+      ...(theme ? { theme } : {}),
     },
     floors,
     blocks,
+  };
+}
+
+/** Unknown fields are dropped and bad values fall back to the editor's own look. */
+function parseTheme(t: any): MapTheme | undefined {
+  if (!t || typeof t !== 'object') return undefined;
+  const d = DEFAULT_THEME;
+  const c = (v: unknown, fb: string) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : fb);
+  const pick = <T,>(list: readonly T[], v: unknown, fb: T) => (list.includes(v as T) ? (v as T) : fb);
+  const fonts = (Array.isArray(t.fonts) ? t.fonts : []).slice(0, 8)
+    .filter((f: any) => typeof f?.id === 'string' && /^[0-9a-f-]{36}$/.test(f.id))
+    .map((f: any) => ({ id: f.id as string, name: str(f.name, 60, 'Font').trim() || 'Font' }));
+  // 'serif' was the only heading choice before the font library.
+  const headings = t.headings === 'serif' ? 'libre-baskerville' : t.headings;
+  return {
+    preset: THEME_PRESETS.some((p) => p.id === t.preset) ? t.preset : 'custom',
+    mode: pick(THEME_MODES, t.mode, d.mode),
+    primary: c(t.primary, d.primary),
+    onPrimary: c(t.onPrimary, d.onPrimary),
+    secondary: c(t.secondary, d.secondary),
+    surface: c(t.surface, d.surface),
+    card: c(t.card, d.card),
+    text: c(t.text, d.text),
+    ground: c(t.ground, d.ground),
+    floor: c(t.floor, d.floor),
+    walkway: t.walkway === null ? null : c(t.walkway, '#d9d4c7'),
+    route: c(t.route, d.route),
+    radius: int(t.radius, 0, 24, d.radius),
+    font: isKnownFont(t.font, fonts) ? t.font : d.font,
+    headings: headings === 'same' || isKnownFont(headings, fonts) ? headings : d.headings,
+    blocks: pick(BLOCK_STYLES, t.blocks, d.blocks),
+    ...(fonts.length ? { fonts } : {}),
   };
 }
 

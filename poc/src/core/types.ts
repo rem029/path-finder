@@ -135,12 +135,16 @@ export interface VisitorSettings {
   start: number | null;
 }
 
+import type { MapTheme } from './theme.ts';
+
 export interface MapSettings {
   floorHeight: number;
   cellSize: number;
   views: CameraView[];
   categories: Category[];
   visitor?: VisitorSettings;
+  /** Look of the visitor page and the scene; absent = the editor's own look. */
+  theme?: MapTheme;
 }
 
 export interface MapData {

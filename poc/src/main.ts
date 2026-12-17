@@ -11,6 +11,7 @@ import { FloorToggle } from './ui/floorToggle.ts';
 import { bindShortcuts } from './ui/shortcuts.ts';
 import { Toolbar } from './ui/toolbar.ts';
 import type { VisitorCamera } from './core/types.ts';
+import { applyTheme, themeOf } from './core/theme.ts';
 import { closeOverlays, layoutMode, restorePanels } from './ui/layout.ts';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -101,6 +102,7 @@ async function loadVisitor(id: string) {
   // "Show only when needed" floors start hidden; the play panel reveals them for a screen or route.
   // The play panel then shows only the floor that matters (see PlayPanel.syncFloors).
   map.floors.forEach((f) => f.onDemand && (f.visible = false));
+  applyTheme(themeOf(map.settings.theme), { ui: true, target: document.body });
   store.load(map);
   store.setMode('play');
   document.title = `${map.name} · Find your way`;

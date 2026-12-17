@@ -2,9 +2,11 @@ import { isPoint } from '../core/types.ts';
 import * as THREE from 'three';
 import { CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { store } from '../core/store.ts';
+import { applyTheme, themeOf } from '../core/theme.ts';
 import { CameraController } from './cameraController.ts';
 import { EditorTools } from './editorTools.ts';
-import { MapView } from './mapView.ts';
+import { LABEL_MODES, MapView } from './mapView.ts';
+import type { LabelMode } from './mapView.ts';
 import { RouteView } from './routeView.ts';
 import { ViewCube } from './viewCube.ts';
 
@@ -52,8 +54,8 @@ export class Viewport {
     this.cube = new ViewCube(this.cam);
     host.appendChild(this.cube.el);
     this.cube.onFrame = () => this.frameAll(true);
-    this.cube.onLabels = () => this.toggleLabels();
-    this.syncLabelsBtn();
+    this.cube.onLabels = () => this.toggleLabelsMenu();
+    this.buildLabelsMenu();
     this.tools = new EditorTools(canvas, this.scene, this.cam, this.mapView);
     this.cam.enabled = () => !this.tools.busy;
     this.cam.handTool = () => store.mode === 'edit' && store.tool === 'hand';
@@ -66,6 +68,10 @@ export class Viewport {
 
   private bindStore() {
     store.on('map', () => {
+      const theme = themeOf(store.map?.settings.theme);
+      (this.scene.background as THREE.Color).set(theme.ground);
+      this.routeView.setColor(theme.route);
+      applyTheme(theme, { ui: false, target: this.host });
       this.mapView.rebuild();
       this.fitShadows();
       this.tools.sync();
@@ -82,7 +88,18 @@ export class Viewport {
       this.tools.sync();
     });
     store.on('tool', () => this.tools.sync());
-    store.on('mode', () => {
+    // Play mode: the place being looked at is outlined, and its floor becomes the current floor (for labels).
+    store.on('highlight', (id) => {
+      this.mapView.setHighlight(id);
+      const b = id ? store.block(id) : null;
+      if (b && store.mode === 'play') store.setActiveFloor(b.floorId);
+    });
+    store.on('here', (id) => {
+      const b = id ? store.block(id) : null;
+      if (b && store.mode === 'play' && !store.highlightId) store.setActiveFloor(b.floorId);
+    });
+    store.on('mode', (mode) => {
+      if (mode === 'edit') store.setHighlight(null);
       this.mapView.routeFloors = null;
       this.mapView.routeLabels = null;
       this.mapView.applyStyles();
@@ -106,16 +123,74 @@ export class Viewport {
   }
 
   /** Frames the whole building from a 3/4 view. */
+  private labelsMenu!: HTMLElement;
+
+  /** L key: cycles Current floor → All floors → Off. */
   toggleLabels() {
-    this.mapView.setShowLabels(!this.mapView.showLabels);
-    this.syncLabelsBtn();
+    const order = LABEL_MODES.map((m) => m.value);
+    this.setLabelMode(order[(order.indexOf(this.mapView.labelMode) + 1) % order.length]);
   }
 
-  private syncLabelsBtn() {
-    const on = this.mapView.showLabels;
-    this.cube.labelsBtn.classList.toggle('is-off', !on);
-    this.cube.labelsBtn.setAttribute('aria-pressed', String(on));
-    this.cube.labelsBtn.title = on ? 'Hide labels (L)' : 'Show labels (L)';
+  setLabelMode(mode: LabelMode) {
+    this.mapView.setLabelMode(mode);
+    this.syncLabelsMenu();
+  }
+
+  /** Labels menu under the view cube, styled like the floor list. */
+  private buildLabelsMenu() {
+    const btn = this.cube.labelsBtn;
+    btn.setAttribute('aria-haspopup', 'true');
+    this.labelsMenu = document.createElement('div');
+    this.labelsMenu.className = 'labels-menu';
+    this.labelsMenu.setAttribute('role', 'radiogroup');
+    this.labelsMenu.setAttribute('aria-label', 'Labels');
+    this.labelsMenu.hidden = true;
+    const title = document.createElement('div');
+    title.className = 'labels-menu__title';
+    title.textContent = 'Labels';
+    this.labelsMenu.append(title, ...LABEL_MODES.map((m) => {
+      const b = document.createElement('button');
+      b.className = 'labels-menu__item';
+      b.type = 'button';
+      b.dataset.mode = m.value;
+      b.setAttribute('role', 'radio');
+      b.title = m.hint;
+      b.innerHTML = '<span class="labels-menu__dot" aria-hidden="true"></span>';
+      b.append(m.label);
+      b.addEventListener('click', () => { this.setLabelMode(m.value); this.labelsMenu.hidden = true; this.syncLabelsMenu(); });
+      return b;
+    }));
+    this.cube.el.append(this.labelsMenu);
+    document.addEventListener('pointerdown', (e) => {
+      if (!this.labelsMenu.hidden && !this.labelsMenu.contains(e.target as Node) && e.target !== btn) {
+        this.labelsMenu.hidden = true;
+        this.syncLabelsMenu();
+      }
+    });
+    this.labelsMenu.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { this.labelsMenu.hidden = true; this.syncLabelsMenu(); btn.focus(); }
+    });
+    this.syncLabelsMenu();
+  }
+
+  private toggleLabelsMenu() {
+    this.labelsMenu.hidden = !this.labelsMenu.hidden;
+    this.syncLabelsMenu();
+    if (!this.labelsMenu.hidden) (this.labelsMenu.querySelector('.is-active') as HTMLElement | null)?.focus();
+  }
+
+  private syncLabelsMenu() {
+    const mode = this.mapView.labelMode;
+    const btn = this.cube.labelsBtn;
+    btn.classList.toggle('is-off', mode === 'off');
+    btn.classList.toggle('is-open', !this.labelsMenu.hidden);
+    btn.setAttribute('aria-expanded', String(!this.labelsMenu.hidden));
+    btn.title = `Labels: ${LABEL_MODES.find((m) => m.value === mode)!.label} (L to switch)`;
+    this.labelsMenu.querySelectorAll<HTMLElement>('.labels-menu__item').forEach((b) => {
+      const on = b.dataset.mode === mode;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-checked', String(on));
+    });
   }
 
   frameAll(animate = false) {
@@ -177,6 +252,7 @@ export class Viewport {
     this.labels.setSize(w, h);
     this.cam.setAspect(w, h, Math.min(this.bottomInset, h * 0.6), Math.min(this.leftInset, w * 0.5));
     this.routeView.setResolution(w, h);
+    this.mapView.setResolution(w, h);
   }
 
   private loop = () => {
@@ -184,6 +260,7 @@ export class Viewport {
     const dt = Math.min(this.clock.getDelta(), 0.1);
     this.cam.update(dt);
     this.routeView.update(dt, this.clock.elapsedTime);
+    this.mapView.tick(this.clock.elapsedTime);
     const camera = this.cam.camera;
     if (this.tools.gizmo.camera !== camera) this.tools.gizmo.camera = camera;
     this.renderer.render(this.scene, camera);

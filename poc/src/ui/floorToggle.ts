@@ -29,14 +29,15 @@ export class FloorToggle {
     const allShown = floors.every((f) => f.visible);
     this.el.replaceChildren(
       ...floors.map((f) => h('div', {
-        class: `floor-toggle__row${f.visible ? '' : ' is-hidden'}${editing && f.id === store.activeFloorId ? ' is-active' : ''}${routeFloors.has(f.id) ? ' is-route' : ''}${f.id === hereFloor ? ' is-here' : ''}`,
+        class: `floor-toggle__row${f.visible ? '' : ' is-hidden'}${f.id === store.activeFloorId && (editing || floors.filter((x) => x.visible).length > 1) ? ' is-active' : ''}${routeFloors.has(f.id) ? ' is-route' : ''}${f.id === hereFloor ? ' is-here' : ''}`,
       },
         h('button', {
           class: 'floor-toggle__name', title: editing ? `Edit ${f.name}` : f.id === hereFloor ? `You are on ${f.name}` : `Show ${f.name}`,
           'aria-label': f.id === hereFloor ? `${f.name}, you are here` : undefined,
           onclick: () => {
             if (!f.visible) this.setVisible(f.id, true);
-            if (editing) store.setActiveFloor(f.id);
+            // Visitors too: the chosen floor becomes the "current floor" for labels.
+            store.setActiveFloor(f.id);
             store.focus('floor', f.id);
           },
         }, h('span', { class: 'floor-toggle__label', text: f.name }), f.id === hereFloor ? h('span', { class: 'floor-toggle__here', 'aria-hidden': 'true' }, icon('pin')) : null),

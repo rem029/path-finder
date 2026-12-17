@@ -293,6 +293,29 @@ export function saveImage(mapId: string, data: Uint8Array): string {
   return id;
 }
 
+// ── Fonts (stored with the images; served the same way) ────
+export const MAX_FONT_BYTES = 1536 * 1024;
+
+/** Detects WOFF2, WOFF, TrueType and OpenType fonts by their signature. */
+export function sniffFont(buf: Uint8Array): string | null {
+  const tag = String.fromCharCode(...buf.slice(0, 4));
+  if (tag === 'wOF2') return 'font/woff2';
+  if (tag === 'wOFF') return 'font/woff';
+  if (tag === 'OTTO') return 'font/otf';
+  if (tag === 'true' || (buf[0] === 0 && buf[1] === 1 && buf[2] === 0 && buf[3] === 0)) return 'font/ttf';
+  return null;
+}
+
+export function saveFont(mapId: string, data: Uint8Array): string {
+  if (!getMap(mapId)) throw new HttpError(404, 'Map not found');
+  if (data.byteLength > MAX_FONT_BYTES) throw new HttpError(400, 'Font too large (max 1.5 MB). WOFF2 files are smallest.');
+  const mime = sniffFont(data);
+  if (!mime) throw new HttpError(400, 'Use a WOFF2, WOFF, TTF or OTF font file.');
+  const id = randomUUID();
+  db.prepare('INSERT INTO images (id, map_id, mime, data) VALUES (?, ?, ?, ?)').run(id, mapId, mime, data);
+  return id;
+}
+
 export function getImage(id: string): { mime: string; data: Uint8Array } | null {
   return (db.prepare('SELECT mime, data FROM images WHERE id = ?').get(id) as { mime: string; data: Uint8Array } | undefined) ?? null;
 }

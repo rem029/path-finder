@@ -40,6 +40,13 @@ export class RouteView {
     this.group.visible = false;
   }
 
+  /** Route colour from the map's theme. */
+  setColor(color: string) {
+    this.dash.color.set(color);
+    this.ghost.color.set(color);
+    this.endPin.children.forEach((m) => ((m as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(color));
+  }
+
   setResolution(w: number, h: number) {
     this.dash.resolution.set(w, h);
     this.under.resolution.set(w, h);

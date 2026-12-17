@@ -23,6 +23,7 @@ type Events = {
   focus: { kind: 'block' | 'floor'; id: string };
   publish: string | null;
   here: string | null;
+  highlight: string | null;
 };
 
 const HISTORY_LIMIT = 100;
@@ -218,6 +219,14 @@ class Store extends Emitter<Events> {
     if (mode === 'play') this.select(null);
     else this.setRoute(null);
     this.emit('mode', mode);
+  }
+
+  /** Play mode: the place being looked at (info card open, or the destination), outlined in the scene. */
+  highlightId: string | null = null;
+  setHighlight(id: string | null) {
+    if (id === this.highlightId) return;
+    this.highlightId = id;
+    this.emit('highlight', id);
   }
 
   /** Play mode: the block the visitor starts from ("you are here"), if any. */

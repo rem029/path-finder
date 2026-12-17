@@ -188,6 +188,7 @@ export class PlayPanel {
   render() {
     if (store.mode !== 'play') return;
     store.setHere(this.fromId);
+    store.setHighlight(this.toId);
     if (store.readOnly) return this.renderVisitor();
     const route = store.route;
     const here = this.lockedFrom ? store.block(this.lockedFrom) : null;
@@ -244,6 +245,7 @@ export class PlayPanel {
 
   /** Bottom overlay for visitors: browse destinations by category or floor, then follow the route. */
   private renderVisitor() {
+    store.setHighlight(this.infoId ?? this.toId);
     const route = store.route;
     const dest = this.toId ? store.block(this.toId) : null;
     const hasCats = this.categories().some((c) => this.places().some((p) => p.categoryId === c.id));
