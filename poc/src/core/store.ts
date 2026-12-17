@@ -24,6 +24,7 @@ type Events = {
   publish: string | null;
   here: string | null;
   highlight: string | null;
+  focusFloor: string | null;
 };
 
 const HISTORY_LIMIT = 100;
@@ -218,7 +219,16 @@ class Store extends Emitter<Events> {
     this.mode = mode;
     if (mode === 'play') this.select(null);
     else this.setRoute(null);
+    this.setFocusFloor(null);
     this.emit('mode', mode);
+  }
+
+  /** Play mode: a floor the viewer picked in the floor list; the other visible floors fade back. */
+  focusFloorId: string | null = null;
+  setFocusFloor(id: string | null) {
+    if (id === this.focusFloorId) return;
+    this.focusFloorId = id;
+    this.emit('focusFloor', id);
   }
 
   /** Play mode: the place being looked at (info card open, or the destination), outlined in the scene. */
@@ -239,6 +249,8 @@ class Store extends Emitter<Events> {
 
   setRoute(route: RouteResult | null) {
     this.route = route;
+    // A new route is seen whole: no floor stays faded.
+    if (route) this.setFocusFloor(null);
     this.emit('route', route);
   }
 

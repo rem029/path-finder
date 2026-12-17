@@ -5,3 +5,6 @@ data/*.db*
 
 # Downloaded/generated demo media (not in git)
 public/media/
+
+# Impeccable review snapshots and live-mode files
+.impeccable/

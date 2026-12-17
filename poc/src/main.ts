@@ -30,11 +30,13 @@ if (store.readOnly) {
   $('viewport').append(where);
 }
 const play = new PlayPanel(store.readOnly ? where : $('inspector'));
-new FloorToggle($('viewport'));
+const floorToggle = new FloorToggle($('viewport'));
 if (store.readOnly) {
   // Keep the building framed beside the panel as it opens, closes or changes size:
   // a bottom sheet on phones and tablets, a left side panel (like a maps app) on wide screens.
-  const wide = window.matchMedia('(min-width: 1024px)');
+  viewport.mountLabels(floorToggle.foot);
+  // Wider than a phone, the panel sits in the bottom-left corner; the building is framed to its right.
+  const wide = window.matchMedia('(min-width: 761px)');
   const sync = () => {
     const side = wide.matches;
     const open = !where.classList.contains('is-collapsed');
@@ -55,7 +57,9 @@ if (!store.readOnly) {
   const coarse = window.matchMedia('(pointer: coarse)').matches;
   $('hint').textContent = coarse
     ? 'Drag to look around · pinch to zoom · tap a place for details'
-    : 'Drag to move · Alt+drag or right-drag to turn · scroll to zoom · click a place for details';
+    : 'Drag to move · right-drag to turn · scroll to zoom · click a place for details';
+  // The hint has done its job once the visitor has moved the map.
+  $('viewport').addEventListener('pointerdown', () => $('hint').classList.add('is-done'), { once: true });
 }
 
 store.on('mode', (mode) => {
@@ -155,8 +159,10 @@ window.addEventListener('beforeunload', (e) => {
     }
     $('loading').remove();
   } catch (err) {
-    $('loading').textContent = publishId
-      ? 'This map is not available. The link may be wrong, or the map was unpublished.'
-      : `Could not load the map: ${(err as Error).message}`;
+    $('loading').replaceChildren(h('div', { class: 'load-error' },
+      h('p', { text: publishId
+        ? 'This map isn’t available. The link may be mistyped, or the map was unpublished.'
+        : `Could not load the map: ${(err as Error).message}` }),
+      h('button', { class: 'btn', onclick: () => location.reload() }, 'Try again')));
   }
 })();

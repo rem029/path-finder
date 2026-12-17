@@ -72,6 +72,7 @@ export class Viewport {
       (this.scene.background as THREE.Color).set(theme.ground);
       this.routeView.setColor(theme.route);
       applyTheme(theme, { ui: false, target: this.host });
+      this.cube.retheme();
       this.mapView.rebuild();
       this.fitShadows();
       this.tools.sync();
@@ -89,6 +90,7 @@ export class Viewport {
     });
     store.on('tool', () => this.tools.sync());
     // Play mode: the place being looked at is outlined, and its floor becomes the current floor (for labels).
+    store.on('focusFloor', () => this.mapView.applyStyles());
     store.on('highlight', (id) => {
       this.mapView.setHighlight(id);
       const b = id ? store.block(id) : null;
@@ -173,6 +175,12 @@ export class Viewport {
     this.syncLabelsMenu();
   }
 
+  /** Visitors: the labels control lives with the floor selector instead of under the view cube. */
+  mountLabels(host: HTMLElement) {
+    host.prepend(this.cube.labelsBtn, this.labelsMenu);
+    this.labelsMenu.classList.add('labels-menu--up');
+  }
+
   private toggleLabelsMenu() {
     this.labelsMenu.hidden = !this.labelsMenu.hidden;
     this.syncLabelsMenu();
@@ -234,15 +242,39 @@ export class Viewport {
   }
 
   private bottomInset = 0;
+  private cullFrame = 0;
 
   /** Pixels at the bottom covered by an overlay; the camera frames the area above them. */
   private leftInset = 0;
   /** Screen area covered by visitor UI: a bottom sheet, or a left side panel on wide screens. */
   setInsets(bottom: number, left = 0) {
-    if (Math.abs(bottom - this.bottomInset) < 1 && Math.abs(left - this.leftInset) < 1) return;
-    this.bottomInset = bottom;
-    this.leftInset = left;
-    this.resize();
+    this.insetTarget = { bottom, left };
+    // First layout, or reduced motion: take the new framing at once. Otherwise loop() eases towards it.
+    if (!this.insetsReady || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      this.insetsReady = true;
+      this.bottomInset = bottom;
+      this.leftInset = left;
+      this.resize();
+    }
+  }
+
+  private insetTarget = { bottom: 0, left: 0 };
+  private insetsReady = false;
+
+  /** Eases the framed area towards the panel's new size, so the building glides instead of jumping. */
+  private easeInsets(dt: number) {
+    const t = this.insetTarget;
+    if (Math.abs(t.bottom - this.bottomInset) < 0.5 && Math.abs(t.left - this.leftInset) < 0.5) {
+      if (t.bottom === this.bottomInset && t.left === this.leftInset) return;
+      this.bottomInset = t.bottom;
+      this.leftInset = t.left;
+    } else {
+      const k = 1 - Math.exp(-dt / 0.12);
+      this.bottomInset += (t.bottom - this.bottomInset) * k;
+      this.leftInset += (t.left - this.leftInset) * k;
+    }
+    const w = this.host.clientWidth, h = this.host.clientHeight;
+    if (w && h) this.cam.setAspect(w, h, Math.min(this.bottomInset, h * 0.6), Math.min(this.leftInset, w * 0.5));
   }
 
   private resize() {
@@ -258,6 +290,7 @@ export class Viewport {
   private loop = () => {
     requestAnimationFrame(this.loop);
     const dt = Math.min(this.clock.getDelta(), 0.1);
+    this.easeInsets(dt);
     this.cam.update(dt);
     this.routeView.update(dt, this.clock.elapsedTime);
     this.mapView.tick(this.clock.elapsedTime);
@@ -266,5 +299,12 @@ export class Viewport {
     this.renderer.render(this.scene, camera);
     this.labels.render(this.scene, camera);
     this.cube.render();
+    // Every few frames: hide labels that collide with each other or with the floating panels.
+    if (++this.cullFrame % 8 === 0) {
+      const obstacles = [...this.host.querySelectorAll<HTMLElement>('.floor-toggle:not([hidden]), .view-cube, .visitor-views, .labels-menu:not([hidden])')]
+        .concat([...document.querySelectorAll<HTMLElement>('#where, #topbar .map-chip')])
+        .map((e) => e.getBoundingClientRect()).filter((r) => r.width && r.height);
+      this.mapView.cullLabels(obstacles);
+    }
   };
 }

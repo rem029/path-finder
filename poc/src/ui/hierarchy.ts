@@ -65,7 +65,7 @@ export class Hierarchy {
         }, icon('chevron')),
         icon('layers'),
         h('span', { class: 'tree__name', text: floor.name }),
-        h('span', { class: 'tree__count', text: String(store.blocksOn(floor.id).length) }),
+        h('span', { class: 'tree__count', text: String(store.blocksOn(floor.id).length), title: `${store.blocksOn(floor.id).length} blocks on this floor (rooms, walkways, stairs…)` }),
         h('button', {
           class: 'tree__eye', title: floor.visible ? 'Hide floor' : 'Show floor',
           'aria-label': floor.visible ? `Hide ${floor.name}` : `Show ${floor.name}`,

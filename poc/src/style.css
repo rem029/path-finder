@@ -8,7 +8,7 @@
   --line-strong: #44474f;
   --text: #dcdee3;
   --text-2: #a4a8b1;
-  --text-3: #7c808a;
+  --text-3: #8d929c;
   --accent: #4c9bff;
   --accent-soft: rgba(76, 155, 255, 0.16);
   --route: #ffb02e;
@@ -33,6 +33,8 @@
   --tag-bg: rgba(24, 25, 28, 0.82);
   --tag-text: #eef0f4;
   --tag-line: transparent;
+  --tag-stairs: #ffd9a0;
+  --tag-escalator: #9ee8dc;
   --shadow: rgba(0, 0, 0, 0.45);
   color-scheme: dark;
 }
@@ -182,7 +184,8 @@ kbd {
   min-width: 0;
 }
 .input:hover { border-color: var(--line-strong); }
-.input:focus { outline: none; border-color: var(--accent-text); box-shadow: 0 0 0 3px var(--accent-soft); }
+.input:focus { outline: 2px solid var(--accent-text); outline-offset: -1px; border-color: transparent; }
+.input::placeholder { color: var(--text-3); opacity: 1; }
 .input--num { font-family: var(--mono); font-size: 12px; padding-right: 2px; }
 select.input { padding-right: 4px; }
 .input-unit { position: relative; display: flex; }
@@ -344,8 +347,9 @@ body.is-playing .viewport { box-shadow: inset 0 0 0 2px var(--route); }
 .view-cube { position: absolute; top: 10px; right: 10px; z-index: 5; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .view-cube canvas { display: block; }
 .view-cube__proj {
-  height: 22px; padding: 0 10px; border: 1px solid var(--line); border-radius: 11px;
-  background: var(--glass); color: var(--text-2); font-size: 11px;
+  height: 28px; padding: 0 11px; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  color: var(--text-2); font-size: 12px; font-weight: 550;
 }
 .view-cube__proj:hover { color: var(--text); border-color: var(--line-strong); }
 
@@ -356,11 +360,12 @@ body.is-playing .viewport { box-shadow: inset 0 0 0 2px var(--route); }
   font-size: 11.5px; font-weight: 550; white-space: nowrap;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 0 0 1px var(--tag-line);
 }
-.scene-tag--stairs, .scene-tag--escalator { font-size: 10.5px; color: #ffd9a0; }
-.scene-tag--escalator { color: #9ee8dc; }
+.scene-tag--stairs { color: var(--tag-stairs); }
+.scene-tag--escalator { color: var(--tag-escalator); }
+.scene-tag.is-culled { visibility: hidden; }
 .scene-tag.is-selected { background: var(--accent); color: var(--on-accent); }
 .scene-tag--floor {
-  background: transparent; box-shadow: none; color: var(--text-3);
+  background: transparent; box-shadow: none; color: var(--text-2);
   font-size: 12px; font-weight: 650; letter-spacing: 0.02em;
 }
 .scene-tag--floor.is-active { color: var(--accent-text); }
@@ -461,7 +466,7 @@ body.is-playing .palette__group { opacity: 0.35; pointer-events: none; }
   .route-step { padding: 8px 6px; }
   .tool-btn { width: 44px; height: 38px; }
   .tool-btn__key, .block-btn kbd, .btn kbd, .menu__item kbd { display: none; }
-  .view-cube__proj { height: 30px; padding: 0 14px; }
+  .view-cube__proj { height: 40px; padding: 0 14px; border-radius: 20px; font-size: 13px; }
   .toggle { padding-block: 8px 16px; }
 }
 
@@ -694,7 +699,7 @@ body.is-visitor.hide-right { --right-w: 0px; }
 .type-dot--kiosk { width: 6px; border-radius: 2px; margin: 0 3px; }
 .insp-header .type-dot--kiosk { width: 10px; margin: 0 6px; }
 .block-btn__swatch--kiosk { width: 7px; border-radius: 2px; }
-.scene-tag--kiosk { background: #d65db1; color: #fff; font-size: 10.5px; }
+.scene-tag--kiosk { background: #a83c85; color: #fff; }
 .scene-tag--kiosk.is-selected { background: var(--accent); }
 .screen-links { display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; max-height: 220px; overflow-y: auto; }
 .screen-links .menu__label { padding-left: 4px; }
@@ -749,27 +754,39 @@ body.is-visitor .viewport__hint { top: 10px; bottom: auto; left: 10px; }
   backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--line); border-radius: calc(var(--radius) + 8px);
   box-shadow: 0 18px 48px var(--shadow);
-  transition: max-height 0.22s ease;
+
 }
 .where.is-collapsed { max-height: 76px; }
 .where.is-collapsed .where__body { display: none; }
 .where__head { display: flex; align-items: center; gap: 6px; padding: 4px 10px 8px 14px; position: relative; flex: none; }
-.where__grab { position: absolute; inset: 0 0 auto 0; height: 14px; border: 0; background: none; cursor: pointer; display: grid; place-items: center; padding: 0; }
+.where__grab { position: absolute; inset: 0 0 auto 0; height: 22px; border: 0; background: none; cursor: pointer; display: grid; place-items: center; padding: 0; }
 .where__handle { width: 36px; height: 4px; border-radius: 2px; background: var(--line-strong); }
 .where__title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding-top: 10px; cursor: default; }
 .where.is-collapsed .where__title { cursor: pointer; }
 .where__title > .icon { color: var(--text-3); width: 18px; height: 18px; flex: none; }
 .where__title > div { display: flex; flex-direction: column; min-width: 0; }
-.where__title strong { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.where__title strong, .where__name { margin: 0; font-size: 15px; font-weight: 650; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .where__title .muted { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .where__head .btn { margin-top: 10px; }
 .where__dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--c); }
 .where__title > .where__dot { width: 12px; height: 12px; }
 .where__body { overflow-y: auto; overscroll-behavior: contain; padding: 0 14px 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-.where__here { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--radius-sm); background: rgba(214, 93, 177, 0.12); font-size: 13px; }
-.where__here > .icon { color: #d65db1; flex: none; }
-.where__from { display: grid; grid-template-columns: 10px auto minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
-.where__from.is-needed select { border-color: var(--route); box-shadow: 0 0 0 3px var(--route-soft); }
+.where__here { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--here) 14%, transparent); font-size: 13px; }
+.where__here > .icon { color: var(--here); flex: none; }
+.where__from {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 6px 12px; text-align: left;
+  border: 1px solid var(--line); border-radius: calc(var(--radius) + 4px); background: var(--bg-2); color: var(--text); font: inherit;
+}
+.where__from:hover { border-color: var(--line-strong); }
+.where__from > .icon { color: var(--text-3); margin-left: auto; }
+.where__from.is-needed { border-color: var(--route); box-shadow: 0 0 0 3px var(--route-soft); }
+.where__from-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.where__from-text strong { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.where__from-text .muted { font-size: 12px; }
+.where__from-change { color: var(--accent-text); font-weight: 600; font-size: 13px; flex: none; }
+.where__picker-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.where__picker-title { margin: 0; font: 600 15px/1.3 var(--font-display); }
+.where__picker-hint { display: flex; align-items: center; gap: 6px; margin: -4px 0 0; font-size: 12.5px; }
 .where__tools { display: flex; gap: 8px; align-items: center; }
 .where__search { flex: 1; min-width: 0; height: 36px; font-size: 14px; }
 .where__group { flex: none; }
@@ -795,7 +812,10 @@ body.is-visitor .viewport__hint { top: 10px; bottom: auto; left: 10px; }
 .place:disabled { opacity: 0.55; cursor: default; }
 .place__swatch { width: 8px; align-self: stretch; border-radius: 4px; background: var(--c); flex: none; }
 .place__text { display: flex; flex-direction: column; min-width: 0; }
-.place__text strong { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.place__text strong {
+  font-size: 13.5px; font-weight: 600; line-height: 1.25;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
 .place__text .muted { font-size: 11.5px; }
 .where__route { display: flex; flex-direction: column; gap: 10px; }
 .where__route-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
@@ -809,8 +829,11 @@ body.is-visitor .viewport__hint { top: 10px; bottom: auto; left: 10px; }
   .where__places { grid-template-columns: 1fr 1fr; }
   .where__search { font-size: 16px; height: 40px; }
 }
-@media (pointer: coarse) { .chip { height: 36px; padding: 0 14px; } .place { min-height: 54px; } }
-@media (prefers-reduced-motion: reduce) { .where { transition: none; } }
+@media (pointer: coarse) {
+  .chip { height: 40px; padding: 0 14px; }
+  .place { min-height: 54px; }
+  .where__group .seg__btn { height: 38px; }
+}
 
 .viewport__labels { z-index: 1; }
 .where { height: min(48%, 460px); max-height: none; transition: height 0.22s ease; }
@@ -821,6 +844,8 @@ body.is-visitor .viewport__hint { top: 10px; bottom: auto; left: 10px; }
   .where:has(.where__route) { max-height: 62%; }
   .where.is-collapsed { height: calc(70px + env(safe-area-inset-bottom)); }
 }
+/* After the height rules above, so it wins: no sliding sheet for people who asked for less motion. */
+@media (prefers-reduced-motion: reduce) { .where { transition: none; } }
 
 /* ── Floating floor list (scene, middle right) ──────────── */
 .floor-toggle {
@@ -987,10 +1012,8 @@ body.is-visitor .visitor-title,
 body.is-visitor .where__section-title { font-family: var(--font-display); }
 body.is-visitor .where__section-title { text-transform: none; letter-spacing: 0; font-size: 13px; }
 body.is-visitor .chip.is-active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-body[data-theme-mode='light'] { --shadow: rgba(40, 30, 10, 0.16); --danger-soft: rgba(180, 35, 24, 0.1); }
+body[data-theme-mode='light'] { --shadow: rgba(40, 30, 10, 0.16); --danger-soft: rgba(180, 35, 24, 0.1); --danger-text: #9b2318; --danger: #b42318; }
 body[data-theme-mode='light'] .scene-tag { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), inset 0 0 0 1px var(--tag-line); }
-body[data-theme-mode='light'] .scene-tag--stairs { color: #8a5a12; }
-body[data-theme-mode='light'] .scene-tag--escalator { color: #1d6f64; }
 body[data-theme-mode='light'] .route-step--from .route-step__icon { color: #17804f; }
 body[data-theme-mode='light'] .route-step--conn .route-step__icon { color: #1d6f64; }
 body[data-theme-mode='light'] .where { box-shadow: 0 -8px 30px var(--shadow); }
@@ -1038,7 +1061,7 @@ body[data-theme-mode='light'] .where { box-shadow: 0 -8px 30px var(--shadow); }
   background: var(--glass); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px var(--shadow);
 }
-.labels-menu__title { padding: 4px 8px 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+.labels-menu__title { padding: 4px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
 .labels-menu__item {
   display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border: 0; border-radius: var(--radius-sm);
   background: none; color: var(--text-2); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; white-space: nowrap;
@@ -1054,3 +1077,263 @@ body[data-theme-mode='light'] .where { box-shadow: 0 -8px 30px var(--shadow); }
 .labels-menu[hidden] { display: none; }
 /* The open menu sits above the floor list. */
 .view-cube:has(.labels-menu:not([hidden])) { z-index: 40; }
+
+/* ── Review fixes ── */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.viewport__hint { transition: opacity 0.4s ease; }
+.viewport__hint.is-done { opacity: 0; }
+.load-error { display: grid; justify-items: center; gap: 12px; max-width: 340px; text-align: center; color: var(--text-2); line-height: 1.5; }
+.load-error p { margin: 0; }
+.place-card--bare { align-items: center; }
+.where__route .place-card { order: 0; }
+.route-step--to { background: color-mix(in srgb, var(--route) 12%, transparent); }
+.route-step--to strong { font-weight: 650; }
+.where .callout { display: flex; align-items: flex-start; gap: 8px; margin: 0; }
+@media (max-width: 760px) {
+  .where__tools { flex-wrap: wrap; }
+  .where__search { flex-basis: 100%; }
+  .where__group { flex: 1; }
+}
+.where .callout p { flex: 1; margin: 0; }
+.where .callout .btn { margin: -6px -6px -6px 0; }
+/* Visitor view controls: themed, floating, finger-sized. */
+body.is-visitor .view-cube__proj { color: var(--text); box-shadow: 0 4px 14px var(--shadow); }
+/* Editor palette: room for every block type at laptop widths. */
+@media (min-width: 1101px) and (max-width: 1599px) {
+  .block-btn kbd { display: none; }
+  .block-btn { padding: 0 9px 0 7px; gap: 6px; }
+  .palette__label { display: none; }
+}
+@media (min-width: 1101px) and (max-width: 1319px) {
+  .block-btn__name { display: none; }
+  .block-btn { padding: 0 9px; }
+}
+.img-field__row { flex-wrap: wrap; }
+@media (prefers-reduced-motion: reduce) { .viewport__hint { transition: none; } }
+/* Phones: the visitor hint stays clear of the view cube and its buttons. */
+@media (max-width: 760px) {
+  body.is-visitor .viewport__hint { max-width: calc(100% - 150px); text-align: left; }
+  .floor-toggle__name { max-width: 112px; }
+}
+
+/* ── Motion: small, quick, and off for reduced motion ── */
+.floor-toggle__row, .floor-toggle__name, .floor-toggle__eye { transition: background-color 0.2s ease, color 0.2s ease; }
+@keyframes wf-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.place-card, .info-actions, .where__from, .where .callout { animation: wf-rise 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.where__route .route-steps > li { animation: wf-rise 0.26s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.where__route .route-steps > li:nth-child(2) { animation-delay: 40ms; }
+.where__route .route-steps > li:nth-child(3) { animation-delay: 80ms; }
+.where__route .route-steps > li:nth-child(4) { animation-delay: 120ms; }
+.where__route .route-steps > li:nth-child(5) { animation-delay: 160ms; }
+.where__route .route-steps > li:nth-child(n + 6) { animation-delay: 200ms; }
+.labels-menu:not([hidden]) { animation: wf-rise 0.16s ease-out both; }
+.scene-tag--floor { transition: color 0.25s ease; }
+@media (prefers-reduced-motion: reduce) {
+  .place-card, .info-actions, .where__from, .where .callout, .where__route .route-steps > li, .labels-menu:not([hidden]) { animation: none; }
+  .floor-toggle__row, .floor-toggle__name, .floor-toggle__eye, .scene-tag--floor { transition: none; }
+}
+
+/* ── Floor list structure (editor: a vertical list; visitors: a row, below) ── */
+.floor-toggle__floors { display: flex; flex-direction: column; gap: 2px; }
+.floor-toggle__foot { position: relative; }
+.floor-toggle__foot[hidden] { display: none; }
+.labels-menu--up { top: auto; bottom: calc(100% + 8px); right: 0; }
+
+/* ══ Visitor layout: like a maps app ══════════════════════
+   Transparent header with the map name in a chip; "Where to?" in the bottom-left corner
+   (full width on phones, at most 480px); floors as a row of buttons in the bottom right,
+   with the labels control and "Show all" under them. */
+body.is-visitor .app, body.is-visitor.hide-right .app {
+  grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: minmax(0, 1fr) !important; grid-template-areas: 'view' !important;
+}
+body.is-visitor .topbar {
+  position: fixed; z-index: 30; top: 0; left: 0; right: 0;
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+  padding: max(12px, env(safe-area-inset-top)) 12px 0; background: transparent; border: 0; pointer-events: none;
+}
+body.is-visitor .topbar > * { pointer-events: auto; }
+body.is-visitor .topbar__left { min-width: 0; flex: 0 1 auto; }
+.map-chip {
+  display: inline-flex; align-items: center; gap: 9px; height: 42px; margin: 0; padding: 0 16px 0 12px; min-width: 0;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--bg-1); color: var(--text);
+  box-shadow: 0 2px 12px var(--shadow); font: 600 15px/1 var(--font-display);
+}
+.map-chip .visitor-title { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-chip .visitor-title::before { display: none; }
+.map-chip--btn { font: 550 13px/1 var(--font); padding: 0 16px 0 13px; cursor: pointer; }
+.map-chip--btn:hover { background: var(--bg-2); }
+.map-chip--btn .icon { color: var(--accent-text); }
+
+/* Map controls under the header */
+body.is-visitor .view-cube { top: 66px; right: 12px; }
+body.is-visitor .visitor-views,
+body[data-camera="angle"] .visitor-views, body[data-camera="top"] .visitor-views {
+  top: 66px; bottom: auto; left: 12px; right: auto; max-width: calc(100% - 150px);
+  justify-content: flex-start; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+}
+body.is-visitor .viewport__hint { top: 112px; bottom: auto; left: 12px; max-width: min(360px, calc(100% - 150px)); }
+
+/* "Where to?" panel: bottom-left */
+body.is-visitor .where, body.is-visitor .where:has(.where__route), body.is-visitor .where:has(.info-actions) {
+  top: auto; bottom: 12px; left: 12px; right: auto; transform: none;
+  width: calc(100% - 24px); max-width: 480px; height: min(62vh, 600px); max-height: calc(100% - 140px);
+  border: 1px solid var(--line); border-radius: calc(var(--radius) + 8px); padding-bottom: 0;
+}
+body.is-visitor .where:has(.where__route) { height: auto; }
+body.is-visitor .where.is-collapsed { height: auto; max-height: none; }
+body.is-visitor .where__grab { display: grid; }
+
+/* Floors: bottom-right row of buttons, no panel behind them */
+body.is-visitor .floor-toggle {
+  top: auto; bottom: 12px; right: 12px; left: auto; transform: none; max-height: none;
+  max-width: calc(100% - min(480px, 100% - 24px) - 36px);
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding: 0; overflow: visible;
+  background: transparent; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+body.is-visitor .floor-toggle__floors {
+  flex-direction: row; gap: 6px; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain;
+  padding: 4px; margin: -4px; scrollbar-width: none; scroll-padding: 4px;
+}
+body.is-visitor .floor-toggle__floors::-webkit-scrollbar { display: none; }
+body.is-visitor .floor-toggle__row {
+  flex: none; border: 1px solid var(--line); border-radius: 999px; background: var(--bg-1);
+  box-shadow: 0 2px 10px var(--shadow); padding-right: 3px;
+}
+body.is-visitor .floor-toggle__name { max-width: 180px; height: 40px; padding: 0 6px 0 15px; font-size: 13px; font-weight: 600; border-radius: 999px; }
+body.is-visitor .floor-toggle__name:hover, body.is-visitor .floor-toggle__eye:hover { background: transparent; }
+body.is-visitor .floor-toggle__row:hover { border-color: var(--line-strong); }
+body.is-visitor .floor-toggle__eye { width: 32px; height: 32px; border-radius: 50%; }
+body.is-visitor .floor-toggle__row.is-active { background: var(--accent); border-color: var(--accent); }
+body.is-visitor .floor-toggle__row.is-active .floor-toggle__name,
+body.is-visitor .floor-toggle__row.is-active .floor-toggle__eye { color: var(--on-accent); }
+body.is-visitor .floor-toggle__row.is-hidden { background: color-mix(in srgb, var(--bg-1) 80%, transparent); }
+body.is-visitor .floor-toggle__foot { display: flex; justify-content: flex-end; gap: 6px; }
+body.is-visitor .floor-toggle__foot[hidden] { display: none; }
+body.is-visitor .floor-toggle__all,
+body.is-visitor .floor-toggle__foot .view-cube__proj {
+  height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--bg-1); color: var(--text); font: 550 13px var(--font); box-shadow: 0 2px 10px var(--shadow);
+}
+body.is-visitor .floor-toggle__all { color: var(--accent-text); }
+body.is-visitor .floor-toggle__all[hidden] { display: none; }
+
+/* Phones: the panel is a full-width bottom sheet; floors and their controls sit just above it. */
+@media (max-width: 760px) {
+  body.is-visitor .topbar { padding: max(10px, env(safe-area-inset-top)) 10px 0; }
+  .map-chip { height: 40px; }
+  .map-chip--btn { width: 40px; padding: 0; justify-content: center; }
+  body.is-visitor .view-cube { top: 58px; right: 8px; }
+  body.is-visitor .visitor-views { top: 60px; left: 10px; }
+  body.is-visitor .viewport__hint { display: none; }
+  body.is-visitor .where, body.is-visitor .where:has(.where__route), body.is-visitor .where:has(.info-actions) {
+    left: 0; right: 0; bottom: 0; width: 100%; max-width: none; height: 62%; max-height: calc(100% - 120px);
+    border-radius: 16px 16px 0 0; border-bottom: 0; padding-bottom: env(safe-area-inset-bottom);
+  }
+  body.is-visitor .where:has(.where__route) { height: auto; }
+  body.is-visitor .where.is-collapsed { height: auto; }
+  body.is-visitor .floor-toggle { left: 8px; right: 8px; bottom: calc(var(--sheet-inset, 0px) + 10px); max-width: none; }
+  body.is-visitor .floor-toggle__name { max-width: 140px; }
+}
+@media (pointer: coarse) {
+  body.is-visitor .floor-toggle__name { height: 44px; }
+  body.is-visitor .floor-toggle__eye { width: 38px; height: 38px; }
+  body.is-visitor .floor-toggle__all, body.is-visitor .floor-toggle__foot .view-cube__proj { height: 40px; }
+}
+
+/* ── Visitor panel: search heading, filters, roomy list ── */
+body.is-visitor .where__head { padding: 6px 12px 10px 16px; }
+.where__head--search { gap: 8px; }
+.where__searchbox {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 46px; margin-top: 14px; padding: 0 16px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--bg-2); cursor: text;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.where__searchbox:focus-within { border-color: var(--accent-text); box-shadow: 0 0 0 3px var(--accent-soft); }
+.where__searchbox > .icon { color: var(--text-2); width: 18px; height: 18px; }
+.where__search-input {
+  flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: transparent;
+  color: var(--text); font: 500 15px var(--font);
+}
+.where__search-input::placeholder { color: var(--text-2); opacity: 1; font-family: var(--font-display); font-weight: 600; font-size: 16px; }
+.where__search-input::-webkit-search-cancel-button { cursor: pointer; }
+.where__head--search .where__chev { margin-top: 14px; }
+body.is-visitor .where__body { padding: 4px 16px 16px; gap: 14px; }
+.where__foot { flex: none; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); color: var(--text-3); font-size: 12px; }
+.where.is-collapsed .where__foot { display: none; }
+
+/* Filters: group-by on its own row, chips scrolling under it, both on the panel's edges. */
+.where__filters { display: flex; flex-direction: column; gap: 10px; }
+.where__filters .seg { width: 100%; height: 38px; padding: 3px; border-radius: 999px; background: var(--bg-2); border: 1px solid var(--line); }
+.where__filters .seg__btn { height: 100%; border-radius: 999px; font-size: 13px; font-weight: 550; color: var(--text-2); }
+.where__filters .seg__btn.is-active { background: var(--bg-1); color: var(--text); box-shadow: 0 1px 3px var(--shadow); }
+body.is-visitor .where__chips { margin: 0 -16px; padding: 2px 16px 4px; gap: 8px; scroll-padding-inline: 16px; }
+body.is-visitor .chip { height: 34px; padding: 0 14px; gap: 7px; font-size: 13px; font-weight: 500; }
+.where__browse { display: flex; flex-direction: column; gap: 18px; }
+
+/* The list: more air between sections and cards. */
+body.is-visitor .where__section + .where__section { margin-top: 10px; }
+body.is-visitor .where__section-title { margin: 0 0 10px; font-size: 14px; gap: 8px; }
+body.is-visitor .where__places { gap: 10px; }
+body.is-visitor .place { min-height: 60px; padding: 10px 12px; gap: 12px; }
+body.is-visitor .place__text { gap: 2px; }
+body.is-visitor .place__img { width: 38px; height: 38px; border-radius: 9px; }
+
+/* Wider than a phone: the panel runs the full height, from under the header to the bottom. */
+@media (min-width: 761px) {
+  body.is-visitor .where, body.is-visitor .where:has(.where__route), body.is-visitor .where:has(.info-actions) {
+    top: 66px; bottom: 12px; height: auto; max-height: none;
+  }
+  body.is-visitor .where.is-collapsed { bottom: auto; }
+  body.is-visitor .where__grab { display: none; }
+  .where__searchbox, .where__head--search .where__chev { margin-top: 6px; }
+  body.is-visitor .visitor-views,
+  body[data-camera="angle"] .visitor-views, body[data-camera="top"] .visitor-views { left: calc(min(480px, 100% - 24px) + 24px); max-width: calc(100% - min(480px, 100% - 24px) - 170px); }
+  body.is-visitor .viewport__hint { left: calc(min(480px, 100% - 24px) + 24px); }
+}
+@media (pointer: coarse) {
+  body.is-visitor .chip { height: 40px; }
+  .where__filters .seg { height: 44px; }
+}
+/* Collapsed, the panel stays anchored in the bottom-left corner (it shrinks down, not up). */
+@media (min-width: 761px) {
+  body.is-visitor .where.is-collapsed { top: auto; bottom: 12px; height: auto; }
+}
+
+/* ── Panel motion ──
+   Heights animate between a size and "auto" (browsers without interpolate-size just snap).
+   Wider screens: the open panel is sized from the bottom, so collapsing shrinks it into the corner. */
+:root { interpolate-size: allow-keywords; }
+body.is-visitor .where {
+  transition: height 0.34s cubic-bezier(0.2, 0.8, 0.2, 1), max-height 0.34s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.2s ease;
+  animation: wf-panel-in 0.42s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@media (min-width: 761px) {
+  body.is-visitor .where, body.is-visitor .where:has(.where__route), body.is-visitor .where:has(.info-actions) {
+    top: auto; height: calc(100% - 78px);
+  }
+  body.is-visitor .where.is-collapsed { height: auto; }
+}
+@keyframes wf-panel-in { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+@keyframes wf-fade { from { opacity: 0; } to { opacity: 1; } }
+body.is-visitor .where:not(.is-collapsed) .where__body { animation: wf-fade 0.22s ease-out both; }
+body.is-visitor .where__chev .icon { transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* The map chrome fades in with the panel. */
+body.is-visitor .topbar > *, body.is-visitor .floor-toggle, body.is-visitor .view-cube { animation: wf-fade 0.4s ease-out 0.08s both; }
+/* Press feedback */
+.place, .chip, .map-chip--btn, .floor-toggle__row, .floor-toggle__all, .view-cube__proj, .where__from, .seg__btn {
+  transition: transform 0.12s ease, background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+.place:active:not(:disabled), .chip:active, .map-chip--btn:active, .floor-toggle__row:active,
+.floor-toggle__all:active, .view-cube__proj:active, .where__from:active { transform: scale(0.97); }
+@media (prefers-reduced-motion: reduce) {
+  body.is-visitor .where, body.is-visitor .where:not(.is-collapsed) .where__body,
+  body.is-visitor .topbar > *, body.is-visitor .floor-toggle, body.is-visitor .view-cube { animation: none; transition: none; }
+  .place, .chip, .map-chip--btn, .floor-toggle__row, .floor-toggle__all, .view-cube__proj, .where__from, .seg__btn { transition: none; }
+  .place:active, .chip:active, .map-chip--btn:active, .floor-toggle__row:active, .floor-toggle__all:active, .view-cube__proj:active, .where__from:active { transform: none; }
+}
+/* Collapsed has a fixed height (the search row), so opening animates from it rather than from
+   "auto", which would briefly measure the full list. */
+body.is-visitor .where { overflow: hidden; }
+@media (min-width: 761px) { body.is-visitor .where.is-collapsed { height: 70px; } }
+@media (max-width: 760px) { body.is-visitor .where.is-collapsed { height: calc(var(--peek-h, 76px) + env(safe-area-inset-bottom)); } }

@@ -10,7 +10,8 @@ interface CamState {
 }
 
 const PITCH_LIMIT = Math.PI / 2 - 0.0001;
-const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
+const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 /**
  * Unity-style scene camera.
@@ -58,7 +59,12 @@ export class CameraController {
   private last = new THREE.Vector2();
   private keys = new Set<string>();
   private flySpeed = 1;
-  private anim: { from: CamState; to: CamState; t0: number; dur: number } | null = null;
+  /** Momentum after a drag is released (px/s), and the drag it continues. */
+  private glide: { mode: 'pan' | 'orbit'; vx: number; vy: number } | null = null;
+  private vel = { x: 0, y: 0, t: 0 };
+  /** Wheel zoom not yet applied (log scale), eased in over a few frames. */
+  private zoomPending = { amount: 0, x: 0, y: 0 };
+  private anim: { from: CamState; to: CamState; t0: number; dur: number; lift: number } | null = null;
   private dom: HTMLElement;
   private touches = new Map<number, { x: number; y: number }>();
   private touchMode: 'none' | 'pending' | 'orbit' | 'pan' | 'gesture' = 'none';
@@ -139,14 +145,24 @@ export class CameraController {
     return { pivot: this.pivot.clone(), yaw: this.yaw, pitch: this.pitch, distance: this.distance };
   }
 
-  animateTo(to: Partial<CamState>, dur = 350) {
+  animateTo(to: Partial<CamState>, dur = 700) {
     const from = this.state();
     const target = { ...from, ...to, pivot: (to.pivot ?? from.pivot).clone() };
     // Take the short way round.
     let dy = target.yaw - from.yaw;
     dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     target.yaw = from.yaw + dy;
-    this.anim = { from, to: target, t0: performance.now(), dur };
+    this.stopMotion();
+    // Long trips lift the camera a little on the way, so the move reads as a flight, not a slide.
+    const travel = from.pivot.distanceTo(target.pivot);
+    const lift = Math.min(0.35, travel / (from.distance + target.distance + 1) * 0.6);
+    this.anim = { from, to: target, t0: performance.now(), dur: REDUCED_MOTION.matches ? 1 : dur, lift };
+  }
+
+  /** Cancels momentum and pending wheel zoom (a new gesture or a programmed move takes over). */
+  private stopMotion() {
+    this.glide = null;
+    this.zoomPending.amount = 0;
   }
 
   /** Frames a bounding box, keeping the current view angle. */
@@ -193,14 +209,38 @@ export class CameraController {
   update(dt: number) {
     if (this.anim) {
       const t = Math.min(1, (performance.now() - this.anim.t0) / this.anim.dur);
-      const k = easeOut(t);
-      const { from, to } = this.anim;
+      const k = easeInOut(t);
+      const { from, to, lift } = this.anim;
       this.pivot.lerpVectors(from.pivot, to.pivot, k);
       this.yaw = from.yaw + (to.yaw - from.yaw) * k;
       this.pitch = from.pitch + (to.pitch - from.pitch) * k;
-      this.distance = from.distance + (to.distance - from.distance) * k;
+      // Zoom at an even pace (log scale), plus the mid-flight lift.
+      this.distance = Math.exp(Math.log(from.distance) + (Math.log(to.distance) - Math.log(from.distance)) * k) * (1 + lift * Math.sin(Math.PI * k));
       if (t >= 1) this.anim = null;
       this.apply();
+    }
+
+    // Wheel zoom eases in over ~0.1 s instead of jumping per notch.
+    const zp = this.zoomPending;
+    if (zp.amount) {
+      const part = Math.abs(zp.amount) < 0.002 ? zp.amount : zp.amount * (1 - Math.exp(-dt / 0.07));
+      zp.amount -= part;
+      this.zoomAt(zp.x, zp.y, Math.exp(part));
+    }
+
+    // Momentum: a released drag keeps going and slows to a stop.
+    const g = this.glide;
+    if (g && !this.drag && this.touches.size === 0) {
+      if (g.mode === 'pan') this.panBy(g.vx * dt, g.vy * dt);
+      else {
+        this.yaw -= g.vx * dt * 0.005;
+        this.pitch = THREE.MathUtils.clamp(this.pitch - g.vy * dt * 0.005, -PITCH_LIMIT, PITCH_LIMIT);
+      }
+      this.apply();
+      const decay = Math.exp(-dt / 0.2);
+      g.vx *= decay;
+      g.vy *= decay;
+      if (Math.hypot(g.vx, g.vy) < 15) this.glide = null;
     }
 
     if (this.drag === 'look' && this.keys.size) {
@@ -242,6 +282,8 @@ export class CameraController {
       return;
     }
     this.anim = null;
+    this.stopMotion();
+    this.vel = { x: 0, y: 0, t: e.timeStamp };
     this.drag = e.button === 2 ? (e.altKey ? 'pan' : 'look') : e.button === 1 ? 'pan' : e.altKey ? 'orbit' : 'pan';
     if (this.lock !== 'free') this.drag = 'pan';
     this.last.set(e.clientX, e.clientY);
@@ -257,6 +299,8 @@ export class CameraController {
       if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < 4) return;
       this.pendingPan = null;
       this.anim = null;
+      this.stopMotion();
+      this.vel = { x: 0, y: 0, t: e.timeStamp };
       this.drag = 'pan';
       this.last.set(p.x, p.y);
       this.dom.setPointerCapture(e.pointerId);
@@ -266,6 +310,7 @@ export class CameraController {
     const dx = e.clientX - this.last.x;
     const dy = e.clientY - this.last.y;
     this.last.set(e.clientX, e.clientY);
+    this.track(dx, dy, e.timeStamp);
 
     if (this.drag === 'orbit') {
       this.yaw -= dx * 0.005;
@@ -281,6 +326,25 @@ export class CameraController {
     }
     this.apply();
   };
+
+  /** Smoothed pointer velocity (px/s), used for momentum when the drag ends. */
+  private track(dx: number, dy: number, time: number) {
+    const dt = Math.max(1, time - this.vel.t) / 1000;
+    const k = Math.min(1, dt / 0.05);
+    this.vel.x += (dx / dt - this.vel.x) * k;
+    this.vel.y += (dy / dt - this.vel.y) * k;
+    this.vel.t = time;
+  }
+
+  /** Starts momentum if the pointer was still moving when released. */
+  private startGlide(mode: 'pan' | 'orbit', time: number) {
+    const fresh = time - this.vel.t < 80;
+    const speed = Math.hypot(this.vel.x, this.vel.y);
+    if (REDUCED_MOTION.matches || !fresh || speed < 120) return;
+    const max = 2500;
+    const s = Math.min(1, max / speed);
+    this.glide = { mode, vx: this.vel.x * s, vy: this.vel.y * s };
+  }
 
   /** Moves the pivot so the scene follows the pointer by (dx, dy) pixels. */
   private panBy(dx: number, dy: number) {
@@ -304,6 +368,8 @@ export class CameraController {
   private touchDown(e: PointerEvent) {
     this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     this.anim = null;
+    this.stopMotion();
+    this.vel = { x: 0, y: 0, t: e.timeStamp };
     if (this.touches.size === 1) {
       this.touchStart = { x: e.clientX, y: e.clientY };
       this.last.set(e.clientX, e.clientY);
@@ -340,6 +406,7 @@ export class CameraController {
     const dx = e.clientX - this.last.x;
     const dy = e.clientY - this.last.y;
     this.last.set(e.clientX, e.clientY);
+    this.track(dx, dy, e.timeStamp);
     if (this.touchMode === 'orbit') {
       this.yaw -= dx * 0.007;
       this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.007, -PITCH_LIMIT, PITCH_LIMIT);
@@ -355,6 +422,9 @@ export class CameraController {
     // Lifting one finger of a pinch must not turn the other into an orbit jump.
     if (this.touches.size === 1 && this.touchMode === 'gesture') this.touchMode = 'none';
     if (this.touches.size === 0) {
+      // Touch orbit turns 0.007 rad/px; the glide uses 0.005, so scale it to match.
+      if (this.touchMode === 'pan') this.startGlide('pan', e.timeStamp);
+      else if (this.touchMode === 'orbit') { this.startGlide('orbit', e.timeStamp); if (this.glide) { this.glide.vx *= 1.4; this.glide.vy *= 1.4; } }
       this.touchMode = 'none';
       this.gesture = null;
       delete this.dom.dataset.cameraDrag;
@@ -365,6 +435,7 @@ export class CameraController {
     if (e.pointerType === 'touch') return this.touchUp(e);
     this.pendingPan = null;
     if (!this.drag) return;
+    if (this.drag === 'pan' || this.drag === 'orbit') this.startGlide(this.drag, e.timeStamp);
     this.drag = null;
     this.flySpeed = 1;
     delete this.dom.dataset.cameraDrag;
@@ -375,7 +446,10 @@ export class CameraController {
     if (!this.enabled()) return;
     e.preventDefault();
     this.anim = null;
-    this.zoomAt(e.clientX, e.clientY, Math.exp(THREE.MathUtils.clamp(e.deltaY, -100, 100) * 0.0015));
+    this.glide = null;
+    const amount = THREE.MathUtils.clamp(e.deltaY, -100, 100) * 0.0015;
+    if (REDUCED_MOTION.matches) return this.zoomAt(e.clientX, e.clientY, Math.exp(amount));
+    this.zoomPending = { amount: this.zoomPending.amount + amount, x: e.clientX, y: e.clientY };
   };
 
   /** Scales the view distance by `scale`, keeping the point under (x, y) fixed on screen. */

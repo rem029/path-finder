@@ -202,6 +202,8 @@ export function sceneVars(t: MapTheme): Record<string, string> {
     '--tag-bg': light ? alpha(t.surface, 0.92) : alpha(mix(t.surface, '#000000', 0.25), 0.84),
     '--tag-text': light ? t.text : mix(t.text, '#ffffff', 0.4),
     '--tag-line': light ? alpha(t.text, 0.12) : 'transparent',
+    '--tag-stairs': light ? '#8a5a12' : '#ffd9a0',
+    '--tag-escalator': light ? '#1d6f64' : '#9ee8dc',
     '--route': t.route,
   };
 }
@@ -223,7 +225,7 @@ export function uiVars(t: MapTheme): Record<string, string> {
     '--line-strong': mix(t.card, t.text, light ? 0.22 : 0.24),
     '--text': t.text,
     '--text-2': mix(t.text, t.surface, 0.3),
-    '--text-3': mix(t.text, t.surface, 0.47),
+    '--text-3': mix(t.text, t.surface, 0.4),
     '--accent': t.primary,
     '--accent-soft': alpha(accentText, light ? 0.1 : 0.16),
     '--accent-text': accentText,

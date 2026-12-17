@@ -327,13 +327,14 @@ export class Toolbar {
 
   /** Visitors: map name and camera help only, nothing that edits. */
   private buildVisitor() {
+    // Floating over the map like a maps app: the map's name in a chip, and one camera shortcut.
     this.el.replaceChildren(
       h('div', { class: 'topbar__left' },
-        h('div', { class: 'brand' }, h('span', { class: 'brand__mark' }), h('span', { text: 'Wayfinder' })),
-        h('span', { class: 'visitor-title', text: store.map?.name ?? '' })),
-      h('div', { class: 'topbar__center' }),
+        h('h1', { class: 'map-chip' }, h('span', { class: 'brand__mark', 'aria-hidden': 'true' }),
+          h('span', { class: 'visitor-title', text: store.map?.name ?? '' }))),
       h('div', { class: 'topbar__right' },
-        h('button', { class: 'btn', onclick: () => this.vp.frameAll(true), 'aria-label': 'Show whole building' }, icon('focus'), h('span', { class: 'hide-sm', text: 'Whole building' }))),
+        h('button', { class: 'map-chip map-chip--btn', onclick: () => this.vp.frameAll(true), 'aria-label': 'Show whole building' },
+          icon('focus'), h('span', { class: 'hide-sm', text: 'Whole building' }))),
     );
     store.on('map', () => {
       const t = this.el.querySelector('.visitor-title');

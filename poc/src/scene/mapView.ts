@@ -125,7 +125,51 @@ export class MapView {
   }
 
   /** Called every frame: the highlighted place gently brightens and dims. */
+  /** Play: true for a visible floor that isn't the one picked in the floor list. */
+  private isUnfocused(floorId: string) {
+    const focus = store.focusFloorId;
+    return store.mode === 'play' && !!focus && floorId !== focus && !!store.floor(focus)?.visible
+      && store.sortedFloors().filter((f) => f.visible).length > 1;
+  }
+
+  /** Materials easing towards a new opacity, advanced in tick(). */
+  private fading = new Map<THREE.Material, number>();
+  private lastTick = 0;
+
+  /**
+   * Sets a material's opacity, easing from its current value when it was styled before.
+   * Fresh materials (after a rebuild) and reduced-motion users get the value at once.
+   */
+  private fade(mat: THREE.Material, target: number, solidAtOne = true) {
+    const instant = !mat.userData.styled || REDUCED_MOTION.matches;
+    mat.userData.styled = true;
+    mat.userData.solidAtOne = solidAtOne;
+    if (instant) {
+      this.fading.delete(mat);
+      if (solidAtOne) setOpacity(mat, target);
+      else mat.opacity = target;
+      return;
+    }
+    if (Math.abs(mat.opacity - target) < 0.005) this.fading.delete(mat);
+    else {
+      // Fading from solid: switch to transparent now so the first frames already blend.
+      if (mat.opacity >= 1 && solidAtOne) setOpacity(mat, 0.999);
+      this.fading.set(mat, target);
+    }
+  }
+
   tick(time: number) {
+    const dt = Math.min(time - this.lastTick, 0.1);
+    this.lastTick = time;
+    if (this.fading.size) {
+      const k = 1 - Math.exp(-dt / 0.09); // ~0.3 s ease-out
+      for (const [mat, target] of this.fading) {
+        let o = mat.opacity + (target - mat.opacity) * k;
+        if (Math.abs(target - o) < 0.005) { o = target; this.fading.delete(mat); }
+        if (mat.userData.solidAtOne) setOpacity(mat, o);
+        else mat.opacity = o;
+      }
+    }
     const mesh = this.highlightId ? this.blockMeshes.get(this.highlightId) : null;
     if (!mesh) return;
     const k = 0.14 + 0.1 * Math.sin(time * 3.2);
@@ -320,17 +364,20 @@ export class MapView {
       const floor = store.floor(id)!;
       const active = id === store.activeFloorId;
       const visible = floor.visible;
-      const dim = editing ? !active : !!this.routeFloors && !this.routeFloors.has(id);
+      const offRoute = !editing && !!this.routeFloors && !this.routeFloors.has(id);
+      // Play: a floor picked in the floor list stays solid; the other visible floors fade to 20%.
+      const unfocused = this.isUnfocused(id);
+      const dim = editing ? !active : offRoute || unfocused;
       f.group.visible = visible;
       f.grid.visible = editing && active;
-      f.tag.visible = visible && !dim;
-      f.tag.element.classList.toggle('is-active', editing && active);
+      f.tag.visible = visible && (!dim || unfocused);
+      f.tag.element.classList.toggle('is-active', (editing && active) || (!editing && id === store.focusFloorId));
       (f.outline.material as THREE.LineBasicMaterial).color.set(editing && active ? 0x4c9bff : this.outlineColor);
-      setOpacity(f.slab.material as THREE.Material, dim ? 0.12 : editing ? 0.92 : 0.4);
-      (f.outline.material as THREE.LineBasicMaterial).opacity = dim ? 0.35 : 1;
+      this.fade(f.slab.material as THREE.Material, dim ? 0.1 : editing ? 0.92 : 0.4);
+      this.fade(f.outline.material as THREE.Material, dim ? 0.3 : 1, false);
       f.group.children.forEach((child) => {
         if (child instanceof THREE.Mesh && child.userData.blockId) {
-          setOpacity(child.material as THREE.Material, dim ? 0.13 : 1);
+          this.fade(child.material as THREE.Material, dim ? DIM_OPACITY : 1);
           child.castShadow = !dim && child.scale.y > 0.1;
         }
       });
@@ -346,12 +393,44 @@ export class MapView {
       const keep = id === this.highlightId || (editing ? id === this.selectedId
         : (!!this.routeLabels && this.routeLabels.has(id)) || (!!b && b.type === 'kiosk' && b.label.startsWith('You are here')));
       const byMode = this.labelMode === 'all' || (this.labelMode === 'floor' && b?.floorId === current);
-      label.visible = !!b && !routeDim && !offRoute && !!store.floor(b.floorId)?.visible && (byMode || keep);
+      // Visitors don't need the names of other screens; their own shows as "You are here".
+      const otherScreen = !editing && b?.type === 'kiosk' && !keep;
+      const faded = !!b && this.isUnfocused(b.floorId) && !keep;
+      label.visible = !!b && !routeDim && !offRoute && !otherScreen && !faded && !!store.floor(b.floorId)?.visible && (byMode || keep);
     }
     this.links.children.forEach((line) => {
       const [a, b] = line.userData.floors as string[];
       line.visible = !!store.floor(a)?.visible && !!store.floor(b)?.visible;
     });
+  }
+
+  /**
+   * Hides labels that would overlap a more important one, or sit under floating UI.
+   * Order: highlighted/selected, route and "You are here", places, then stairs/escalators and the rest.
+   */
+  cullLabels(obstacles: DOMRect[]) {
+    const rank = (id: string) => {
+      const b = store.block(id);
+      if (id === this.highlightId || id === this.selectedId) return 0;
+      if (this.routeLabels?.has(id) || (b?.type === 'kiosk' && b.label.startsWith('You are here'))) return 1;
+      if (b?.type === 'room') return 2;
+      if (b?.type === 'marker') return 3;
+      return 4;
+    };
+    const shown = [...this.labels].filter(([, l]) => l.visible && l.element.style.display !== 'none')
+      .map(([id, l]) => ({ id, el: l.element, r: rank(id) }))
+      // Floor names last: they give way to places and to the panels.
+      .concat([...this.floors.values()].filter((f) => f.tag.visible && f.group.visible).map((f) => ({ id: '', el: f.tag.element, r: 5 })))
+      .sort((a, b) => a.r - b.r);
+    const taken: DOMRect[] = [];
+    const hit = (a: DOMRect, b: DOMRect, pad: number) =>
+      a.left < b.right + pad && a.right + pad > b.left && a.top < b.bottom + pad && a.bottom + pad > b.top;
+    for (const s of shown) {
+      const rect = s.el.getBoundingClientRect();
+      const blocked = s.r > 0 && (taken.some((t) => hit(rect, t, 2)) || obstacles.some((o) => hit(rect, o, 0)));
+      s.el.classList.toggle('is-culled', blocked);
+      if (!blocked) taken.push(rect);
+    }
   }
 
   setSelected(id: string | null) {
@@ -405,6 +484,9 @@ export class MapView {
     return out;
   }
 }
+
+const DIM_OPACITY = 0.2;
+const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 function setOpacity(mat: THREE.Material, opacity: number) {
   const transparent = opacity < 1;
