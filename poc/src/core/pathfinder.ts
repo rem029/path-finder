@@ -1,8 +1,9 @@
-import { isStartPoint, visitorRole } from './types.ts';
+import { isConnector, isStartPoint, visitorRole } from './types.ts';
 import type { Block, BlockType, Floor, MapData } from './types.ts';
+import { blockSiteRect, buildingOf, floorPlacement, toSite } from './buildings.ts';
 import { floorContains } from './shape.ts';
 import { blockCellTest, isPlainBox, trimsTo } from './blockShape.ts';
-import { isConnector } from './types.ts';
+import { roomDoor } from './walls.ts';
 
 export interface RouteOptions {
   avoidStairs: boolean;
@@ -30,13 +31,20 @@ export interface RouteResult {
   toId: string;
   points: RoutePoint[];
   steps: RouteStep[];
-  /** Metres walked plus floors climbed (connector cost is not included). */
+  /** Metres walked (including doorway crossings; stair/escalator/elevator cost is not included). */
   distance: number;
   floorChanges: number;
 }
 
 /** Cost of moving one level, in cell units. Escalators are preferred over stairs. */
 const LEVEL_COST: Record<string, number> = { escalator: 4, stairs: 7 };
+/**
+ * Elevator cost = fixed wait + small per-level ride cost (in cell units):
+ *  - 8 cells fixed wait: for a 1-level hop (10) escalators (4) and stairs (7) stay preferred.
+ *  - 2 cells per level: for longer trips (3+ levels) or when avoiding stairs, one lift ride beats walking floors.
+ */
+const ELEVATOR_WAIT = 8;
+const ELEVATOR_PER_LEVEL = 2;
 const SQRT2 = Math.SQRT2;
 
 interface FloorGrid {
@@ -90,13 +98,20 @@ function buildGrids(map: MapData, blocks: Block[]) {
     }
     if (isConnector(b.type)) paint(b, (g, i) => { g.walkable[i] = 1; g.connector[i] = bi + 1; });
   });
-  blocks.forEach((b) => b.type === 'obstacle' && paint(b, (g, i) => { g.walkable[i] = 0; g.connector[i] = 0; }));
+  blocks.forEach((b) => (b.type === 'obstacle' || b.type === 'wall') && paint(b, (g, i) => { g.walkable[i] = 0; g.connector[i] = 0; }));
   return { grids, total: offset };
 }
 
-/** Walkable cells inside a block or touching its edges (rooms are entered from adjacent walkways). */
-function accessCells(b: Block, g: FloorGrid): number[] {
+/** Walkable cells inside a block or touching its edges (walled rooms only through their door). */
+function accessCells(b: Block, g: FloorGrid, blocksOnFloor: Block[]): number[] {
   const { gridW, gridH } = g.floor;
+  if (b.type === 'room' && b.walls) {
+    const door = roomDoor(b, blocksOnFloor, g.floor);
+    if (!door) return [];
+    return door.cells
+      .filter((c) => c.x >= 0 && c.y >= 0 && c.x < gridW && c.y < gridH && g.walkable[c.y * gridW + c.x])
+      .map((c) => g.offset + c.y * gridW + c.x);
+  }
   const out: number[] = [];
   // Shaped blocks (curved shops…): walkable cells next to the cells the outline covers, not the whole bounding box.
   if (!isPlainBox(b, g.floor)) {
@@ -165,7 +180,7 @@ class Heap {
   }
 }
 
-/** A* over every floor's grid, with vertical edges through linked stairs and escalators. */
+/** A* over every floor's grid, with links through stairs, escalators, elevators and doorways. */
 export function findRoute(map: MapData, fromId: string, toId: string, opts: RouteOptions): RouteResult {
   const blocks = map.blocks;
   const from = blocks.find((b) => b.id === fromId);
@@ -179,31 +194,75 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
   const { grids, total } = buildGrids(map, blocks);
   const gFrom = grids.get(from.floorId)!;
   const gTo = grids.get(to.floorId)!;
-  const starts = accessCells(from, gFrom);
-  const goals = new Set(accessCells(to, gTo));
+  const starts = accessCells(from, gFrom, blocks.filter((b) => b.floorId === from.floorId));
+  const goals = new Set(accessCells(to, gTo, blocks.filter((b) => b.floorId === to.floorId)));
   if (!starts.length) return fail(`“${from.label || 'Start'}” does not touch a walkway.`);
   if (!goals.size) return fail(`“${to.label || 'Destination'}” does not touch a walkway.`);
 
-  // Vertical links between consecutive floors of each link group.
+  // Vertical links between floors of each link group.
   const links = new Map<number, VerticalLink[]>();
+  const addLink = (idx: number, link: VerticalLink) =>
+    (links.get(idx) ?? links.set(idx, []).get(idx)!).push(link);
   const groups = new Map<string, Block[]>();
   blocks.forEach((b) => b.linkId && isConnector(b.type) && grids.has(b.floorId) &&
     (groups.get(b.linkId) ?? groups.set(b.linkId, []).get(b.linkId)!).push(b));
   for (const group of groups.values()) {
     group.sort((a, b) => grids.get(a.floorId)!.floor.level - grids.get(b.floorId)!.floor.level);
+    // Pure elevator groups join every pair of open floors both ways (ignoring direction) and are step-free.
+    if (group.every((b) => b.type === 'elevator')) {
+      for (let i = 0; i < group.length; i++) {
+        const lo = group[i];
+        if (lo.closed) continue;
+        const gLo = grids.get(lo.floorId)!;
+        const idxLo = blocks.indexOf(lo);
+        for (let j = i + 1; j < group.length; j++) {
+          const hi = group[j];
+          if (hi.closed) continue;
+          const gHi = grids.get(hi.floorId)!;
+          if (gLo.floor.id === gHi.floor.id) continue;
+          const levels = Math.abs(gHi.floor.level - gLo.floor.level);
+          const cost = ELEVATOR_WAIT + ELEVATOR_PER_LEVEL * levels;
+          const idxHi = blocks.indexOf(hi);
+          addLink(idxLo, { target: hi, targetGrid: gHi, up: gHi.floor.level > gLo.floor.level, cost });
+          addLink(idxHi, { target: lo, targetGrid: gLo, up: gLo.floor.level > gHi.floor.level, cost });
+        }
+      }
+      continue;
+    }
+    // Pure doorway groups join every pair of open doorways on different floors both ways (ignoring
+    // direction) and are step-free; cost is the site distance between centres in cells (at least 1).
+    if (group.every((b) => b.type === 'doorway')) {
+      for (let i = 0; i < group.length; i++) {
+        const a = group[i];
+        if (a.closed) continue;
+        const gA = grids.get(a.floorId)!;
+        const idxA = blocks.indexOf(a);
+        const ca = toSite(map, gA.floor, a.x + a.w / 2, a.y + a.h / 2);
+        for (let j = i + 1; j < group.length; j++) {
+          const b = group[j];
+          if (b.closed) continue;
+          const gB = grids.get(b.floorId)!;
+          if (gA.floor.id === gB.floor.id) continue;
+          const cb = toSite(map, gB.floor, b.x + b.w / 2, b.y + b.h / 2);
+          const cost = Math.max(1, Math.hypot(cb.x - ca.x, cb.y - ca.y));
+          const idxB = blocks.indexOf(b);
+          addLink(idxA, { target: b, targetGrid: gB, up: false, cost });
+          addLink(idxB, { target: a, targetGrid: gA, up: false, cost });
+        }
+      }
+      continue;
+    }
     for (let i = 0; i < group.length - 1; i++) {
       const lo = group[i], hi = group[i + 1];
       const gLo = grids.get(lo.floorId)!, gHi = grids.get(hi.floorId)!;
       if (gLo.floor.id === gHi.floor.id) continue;
       if (opts.avoidStairs && (lo.type === 'stairs' || hi.type === 'stairs')) continue;
       if (lo.closed || hi.closed) continue;
-      const levels = gHi.floor.level - gLo.floor.level;
+      const levels = Math.abs(gHi.floor.level - gLo.floor.level);
       const cost = LEVEL_COST[lo.type === 'stairs' || hi.type === 'stairs' ? 'stairs' : 'escalator'] * levels;
       const dir = lo.direction;
-      if (dir !== 'down') (links.get(blocks.indexOf(lo)) ?? links.set(blocks.indexOf(lo), []).get(blocks.indexOf(lo))!)
-        .push({ target: hi, targetGrid: gHi, up: true, cost });
-      if (dir !== 'up') (links.get(blocks.indexOf(hi)) ?? links.set(blocks.indexOf(hi), []).get(blocks.indexOf(hi))!)
-        .push({ target: lo, targetGrid: gLo, up: false, cost });
+      if (dir !== 'down') addLink(blocks.indexOf(lo), { target: hi, targetGrid: gHi, up: true, cost });
+      if (dir !== 'up') addLink(blocks.indexOf(hi), { target: lo, targetGrid: gLo, up: false, cost });
     }
   }
 
@@ -214,14 +273,43 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
     return gridList[0];
   };
 
-  // Admissible heuristic: octile distance to the destination's expanded rectangle + cheapest level cost.
-  const minLevelCost = opts.avoidStairs ? LEVEL_COST.escalator : Math.min(LEVEL_COST.escalator, LEVEL_COST.stairs);
+  // Admissible heuristic:
+  // - Inside the destination's container (building, or the site): octile distance on the destination
+  //   grid and cheapest per-level cost on other floors (unchanged for old single-container maps).
+  // - On grids in another container: straight-line site distance from the cell centre to the
+  //   destination's expanded site rectangle. Assumes linked stairs/lifts line up across floors.
+  const minLevelCost = opts.avoidStairs
+    ? Math.min(LEVEL_COST.escalator, ELEVATOR_PER_LEVEL)
+    : Math.min(LEVEL_COST.escalator, LEVEL_COST.stairs, ELEVATOR_PER_LEVEL);
   const hx0 = to.x - 1, hx1 = to.x + to.w, hy0 = to.y - 1, hy1 = to.y + to.h;
+  const destContainer = buildingOf(map, gTo.floor)?.id ?? null;
+  const destSite = blockSiteRect(map, gTo.floor, to);
+  const sx0 = destSite.x0 - 1, sx1 = destSite.x1 + 1, sy0 = destSite.y0 - 1, sy1 = destSite.y1 + 1;
+  const gridMeta = new Array<{ x: number; y: number; turn: number; sameContainer: boolean }>(gridList.length);
+  for (const g of gridList) {
+    const p = floorPlacement(map, g.floor);
+    gridMeta[g.index] = {
+      x: p.x, y: p.y, turn: p.turn,
+      sameContainer: (buildingOf(map, g.floor)?.id ?? null) === destContainer,
+    };
+  }
   const heuristic = (g: FloorGrid, x: number, y: number) => {
-    const dx = Math.max(hx0 - x, 0, x - hx1);
-    const dy = Math.max(hy0 - y, 0, y - hy1);
-    const oct = Math.max(dx, dy) + (SQRT2 - 1) * Math.min(dx, dy);
-    return g === gTo ? oct : Math.abs(g.floor.level - gTo.floor.level) * minLevelCost;
+    const meta = gridMeta[g.index];
+    if (meta.sameContainer) {
+      if (g !== gTo) return Math.abs(g.floor.level - gTo.floor.level) * minLevelCost;
+      const dx = Math.max(hx0 - x, 0, x - hx1);
+      const dy = Math.max(hy0 - y, 0, y - hy1);
+      return Math.max(dx, dy) + (SQRT2 - 1) * Math.min(dx, dy);
+    }
+    const lx = x + 0.5, ly = y + 0.5;
+    let sx: number, sy: number;
+    if (meta.turn === 1) { sx = meta.x - ly; sy = meta.y + lx; }
+    else if (meta.turn === 2) { sx = meta.x - lx; sy = meta.y - ly; }
+    else if (meta.turn === 3) { sx = meta.x + ly; sy = meta.y - lx; }
+    else { sx = meta.x + lx; sy = meta.y + ly; }
+    const dx = Math.max(sx0 - sx, 0, sx - sx1);
+    const dy = Math.max(sy0 - sy, 0, sy - sy1);
+    return Math.hypot(dx, dy);
   };
 
   const gScore = new Float64Array(total).fill(Infinity);
@@ -339,18 +427,29 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
       if (hit) seen.set(hit, (seen.get(hit) ?? 0) + 1);
       continue;
     }
+    const ga = grids.get(a.floorId)!, gb = grids.get(b.floorId)!;
+    const ci = ga.connector[Math.floor(a.y) * ga.floor.gridW + Math.floor(a.x)];
+    const conn = blocks[ci - 1];
+    const isDoorway = conn?.type === 'doorway';
+    if (isDoorway) {
+      // Count the site-space jump (e.g. a skybridge between two doorways) as walking in both the
+      // current walk stretch and the total distance so the walk step numbers sum to `distance`.
+      const sa = toSite(map, ga.floor, a.x, a.y);
+      const sb = toSite(map, gb.floor, b.x, b.y);
+      walk += Math.hypot(sb.x - sa.x, sb.y - sa.y) * cell;
+    }
     if (walk > 0.01) steps.push(walkStep(a.floorId, walk));
     seen = new Map();
     cells = 0;
     distance += walk;
     walk = 0;
-    floorChanges++;
-    const ga = grids.get(a.floorId)!, gb = grids.get(b.floorId)!;
-    const ci = ga.connector[Math.floor(a.y) * ga.floor.gridW + Math.floor(a.x)];
-    const conn = blocks[ci - 1];
+    if (!isDoorway) floorChanges++;
+    const fallbackLabel = conn?.type === 'elevator' ? 'the lift' : isDoorway ? 'the door' : conn?.type;
     steps.push({
-      kind: 'connector', type: conn?.type ?? 'stairs', label: conn?.label || conn?.type || 'Connector',
-      blockId: conn?.id ?? '', fromFloorId: a.floorId, toFloorId: b.floorId, up: gb.floor.level > ga.floor.level,
+      kind: 'connector', type: conn?.type ?? 'stairs',
+      label: conn?.label || fallbackLabel || 'Connector',
+      blockId: conn?.id ?? '', fromFloorId: a.floorId, toFloorId: b.floorId,
+      up: isDoorway ? false : gb.floor.level > ga.floor.level,
       ...(conn?.notice ? { notice: conn.notice } : {}),
     });
   }
@@ -425,7 +524,7 @@ export function unreachablePlaces(map: MapData, floorId: string): Block[] {
 
   const sources = onFloor.filter((b) => b.type === 'kiosk' || isConnector(b.type));
   const reached = new Set<number>();
-  for (const s of sources) for (const c of local(accessCells(s, g))) reached.add(area[c]);
+  for (const s of sources) for (const c of local(accessCells(s, g, onFloor))) reached.add(area[c]);
   if (!reached.size && sizes.length) reached.add(sizes.indexOf(Math.max(...sizes)));
-  return onFloor.filter((b) => visitorRole(b) === 'place' && !local(accessCells(b, g)).some((c) => reached.has(area[c])));
+  return onFloor.filter((b) => visitorRole(b) === 'place' && !local(accessCells(b, g, onFloor)).some((c) => reached.has(area[c])));
 }

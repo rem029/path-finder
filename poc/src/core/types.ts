@@ -2,15 +2,15 @@
  * `kiosk` is an on-site screen: a fixed starting point with its own visitor link.
  * `marker` is a place without a block (an ATM, a meeting point…): a pin on a walkway.
  */
-export type BlockType = 'room' | 'walkway' | 'obstacle' | 'stairs' | 'escalator' | 'kiosk' | 'marker';
+export type BlockType = 'room' | 'walkway' | 'obstacle' | 'stairs' | 'escalator' | 'kiosk' | 'marker' | 'wall' | 'elevator' | 'doorway';
 export type Direction = 'up' | 'down' | 'both';
 /** Visible outline of a block inside its cells (see blockShape.ts). */
 export type BlockShape = 'rect' | 'oval' | 'triangle' | 'hexagon' | 'custom';
 export const BLOCK_SHAPE_VALUES: BlockShape[] = ['rect', 'oval', 'triangle', 'hexagon', 'custom'];
 
-export const BLOCK_TYPES: BlockType[] = ['room', 'walkway', 'obstacle', 'stairs', 'escalator', 'kiosk', 'marker'];
-export const CONNECTOR_TYPES: BlockType[] = ['stairs', 'escalator'];
-export const isConnector = (t: BlockType) => t === 'stairs' || t === 'escalator';
+export const BLOCK_TYPES: BlockType[] = ['room', 'walkway', 'obstacle', 'stairs', 'escalator', 'kiosk', 'marker', 'wall', 'elevator', 'doorway'];
+export const CONNECTOR_TYPES: BlockType[] = ['stairs', 'escalator', 'elevator', 'doorway'];
+export const isConnector = (t: BlockType) => t === 'stairs' || t === 'escalator' || t === 'elevator' || t === 'doorway';
 
 export interface Block {
   id: string;
@@ -37,7 +37,7 @@ export interface Block {
   groupId?: string | null;
   color: string;
   label: string;
-  /** Connectors sharing a linkId are joined between adjacent floors. */
+  /** Connectors sharing a linkId are joined between floors or across grids. */
   linkId: string | null;
   direction: Direction;
   /** Custom link name for rooms and screens; null = follow the label (see slug.ts). */
@@ -62,8 +62,10 @@ export interface Block {
   visitor?: VisitorRole;
   /** Short notice shown as a warning, e.g. "Closed for maintenance until 20 Dec". */
   notice?: string;
-  /** Stairs and escalators: out of use, so routes go around them. */
+  /** Connectors (stairs, escalators, elevators, doorways): out of use, so routes go around them. */
   closed?: boolean;
+  /** Rooms: thin walls along the outline with a door opening. Absent = no walls. */
+  walls?: boolean;
 }
 
 export interface InfoRow {
@@ -84,11 +86,13 @@ export const hasDetails = (b: Block) =>
   !!(b.description || b.brand || logoSrc(b) || b.photos?.length || b.info?.length || b.url || b.notice);
 
 /**
- * What a block is for visitors. Rooms and markers are places; screens are info; walkways, obstacles,
- * stairs and escalators are hidden until they get details, then info. An explicit choice wins, except
- * that only rooms and markers can be places.
+ * What a block is for visitors. Rooms and markers are places; screens are info; walls are always
+ * hidden ('none'); walkways, obstacles, stairs, escalators, elevators and doorways are hidden until
+ * they get details, then info. An explicit choice wins, except that walls are always 'none' and only
+ * rooms and markers can be places.
  */
 export function visitorRole(b: Block): VisitorRole {
+  if (b.type === 'wall') return 'none';
   const v = b.visitor;
   if (v === 'none' || v === 'info') return v;
   if (isPlace(b.type)) return 'place';
@@ -184,6 +188,8 @@ export interface Floor {
   shape?: FloorShape | null;
   /** Tidy walkways leaves bare patches smaller than this many cells alone (a void, a planter). Absent = 0, every gap counts. */
   walkwayMinGap?: number;
+  /** Thin walls along the floor outline (rectangle or smooth shape). Absent = no walls. */
+  walls?: boolean;
 }
 
 export interface FloorShape {
@@ -290,6 +296,9 @@ export const TYPE_DEFAULTS: Record<BlockType, { color: string; height: number; l
   escalator: { color: '#2f9e8f', height: 0.3, label: 'Escalator' },
   kiosk: { color: '#d65db1', height: 1.8, label: 'Screen' },
   marker: { color: '#e5534b', height: 1, label: 'Marker' },
+  wall: { color: '#5c6370', height: 3, label: 'Wall' },
+  elevator: { color: '#4a78a8', height: 0.3, label: 'Elevator' },
+  doorway: { color: '#c9a46a', height: 0.1, label: 'Doorway' },
 };
 
 /** Places people can start a route from: rooms, markers and on-site screens. */

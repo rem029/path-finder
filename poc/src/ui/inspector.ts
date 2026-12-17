@@ -18,7 +18,7 @@ import { runTidy } from './tidyBadge.ts';
 const round = (v: number) => Math.round(v * 100) / 100;
 
 const TYPE_LABEL: Record<BlockType, string> = {
-  room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', stairs: 'Stairs', escalator: 'Escalator', kiosk: 'Screen', marker: 'Marker',
+  room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', wall: 'Wall', stairs: 'Stairs', escalator: 'Escalator', elevator: 'Elevator', doorway: 'Doorway', kiosk: 'Screen', marker: 'Marker',
 };
 
 /** Right panel in edit mode: properties of the selected block, floor, or the map. */
@@ -44,10 +44,10 @@ export class Inspector {
   private key() {
     const sel = store.selection;
     const b = store.selectedBlock();
-    const form = b ? `${b.shape ?? 'rect'}` : '';
+    const form = b ? `${b.shape ?? 'rect'}:${b.walls ? 1 : 0}` : '';
     const bGroup = b ? store.groupPath(b.groupId).map((g) => `${g.id}:${g.name}`).join('/') : '';
     const buildings = store.buildings().map((x) => (sel?.kind === 'building' && sel.id === x.id ? x.id : `${x.id}:${x.name}`)).join(',');
-    const floors = store.sortedFloors().map((f) => `${f.id}:${f.level}:${f.name}:${f.buildingId ?? ''}:${f.height !== undefined ? 1 : 0}:${f.shape?.kind ?? 'grid'}`).join(',');
+    const floors = store.sortedFloors().map((f) => `${f.id}:${f.level}:${f.name}:${f.buildingId ?? ''}:${f.height !== undefined ? 1 : 0}:${f.shape?.kind ?? 'grid'}:${f.walls ? 1 : 0}`).join(',');
     const links = b ? store.linkedBlocks(b).map((x) => x.id).join(',') : '';
     const cats = (store.map?.settings.categories ?? []).map((c) => c.id).join(',');
     // Several blocks: their ids, types and shapes decide which fields show.
@@ -291,7 +291,7 @@ export class Inspector {
 
     const general = section('Block',
       this.bind(textField('Label', () => get().label, (v) => patch({ label: v }, `label:${id}`),
-        b.type === 'walkway' ? 'Optional' : 'Name shown in the scene')),
+        b.type === 'walkway' || b.type === 'wall' ? 'Optional' : 'Name shown in the scene')),
       this.bind(selectField<BlockType>('Type',
         (Object.keys(TYPE_LABEL) as BlockType[]).map((t) => ({ value: t, label: TYPE_LABEL[t] })),
         () => get().type,
@@ -300,11 +300,16 @@ export class Inspector {
       isPlace(b.type) ? this.bind(this.categoryField(id)) : null,
       hasSlug(b) ? this.bind(this.slugField(id)) : null,
       this.groupRow(b),
+      b.type === 'room' ? h('label', { class: 'toggle' },
+        h('input', { type: 'checkbox', checked: !!b.walls, onchange: (e: Event) => store.patchBlock(id, { walls: (e.target as HTMLInputElement).checked }) }),
+        h('span', { class: 'toggle__track' }),
+        h('span', { text: 'Walls' })) : null,
+      b.type === 'room' ? h('p', { class: 'empty-note', text: 'Walls with a door on the busiest side.' }) : null,
     );
 
     const outline = isPoint(b.type) ? null : this.blockShapeSection(b);
     const connector = isConnector(b.type) ? this.connectorSection(b) : b.type === 'kiosk' ? this.screenSection(b) : null;
-    const details = this.detailsSection(id);
+    const details = b.type === 'wall' ? null : this.detailsSection(id);
 
     const clip = store.propsClip;
     const pasteProps = h('button', {
@@ -329,6 +334,7 @@ export class Inspector {
   }
 
   private connectorSection(b: Block) {
+    const isDoorway = b.type === 'doorway';
     const blockFloor = store.floor(b.floorId);
     const containerId = blockFloor && store.map ? (buildingOf(store.map, blockFloor)?.id ?? null) : null;
     const floors = store.floorsIn(containerId);
@@ -344,7 +350,12 @@ export class Inspector {
         .map((x) => h('li', {},
           h('button', { class: 'link-chip', onclick: () => store.select({ kind: 'block', id: x.id }), title: 'Select linked connector' },
             icon('link'), h('span', { text: store.floorTitle(x.floorId) }), h('span', { class: 'muted', text: x.label })))))
-      : h('p', { class: 'empty-note', text: 'Not linked yet. Link it to a floor above or below so routes can change floors here.' });
+      : h('p', {
+        class: 'empty-note',
+        text: isDoorway
+          ? 'Not linked yet. Add the other side so routes can pass through here.'
+          : 'Not linked yet. Link it to a floor above or below so routes can change floors here.',
+      });
 
     const addBtn = (dir: 1 | -1, floor = dir === 1 ? above : below) =>
       floor && !linkedFloors.has(floor.id)
@@ -366,9 +377,31 @@ export class Inspector {
       })()
       : null;
 
+    const addAllBtn = b.type === 'elevator'
+      ? h('button', {
+        class: 'btn btn--accent', type: 'button',
+        onclick: () => {
+          const n = store.addElevatorOnEveryFloor(b.id);
+          toast(n ? `Added to ${n} ${n === 1 ? 'floor' : 'floors'}` : 'Already on every floor');
+        },
+      }, icon('elevator'), 'Add on every floor')
+      : null;
+
+    const addOtherSideBtn = isDoorway
+      ? h('button', {
+        class: 'btn btn--accent', type: 'button',
+        onclick: () => {
+          const id = store.addDoorwayOtherSide(b.id);
+          toast(id ? `Added on ${store.floorTitle(id)}` : 'No floor there to link to');
+        },
+      }, icon('door'), 'Add the other side')
+      : null;
+
     return section('Floor link',
       list,
-      h('div', { class: 'btn-row' }, addBtn(1), addBtn(-1)),
+      addAllBtn,
+      addOtherSideBtn,
+      isDoorway ? null : h('div', { class: 'btn-row' }, addBtn(1), addBtn(-1)),
       existing,
       b.type === 'escalator'
         ? this.bind(segmented<Direction>('Direction', [
@@ -917,6 +950,11 @@ export class Inspector {
         this.bind(pairField('Grid size',
           numberField('W', () => get().gridW, (v) => store.patchFloor(id, { gridW: v }, `fw:${id}`), { min: 4, max: 500 }),
           numberField('H', () => get().gridH, (v) => store.patchFloor(id, { gridH: v }, `fh:${id}`), { min: 4, max: 500 }))),
+        h('label', { class: 'toggle' },
+          h('input', { type: 'checkbox', checked: !!f.walls, onchange: (e: Event) => store.patchFloor(id, { walls: (e.target as HTMLInputElement).checked }) }),
+          h('span', { class: 'toggle__track' }),
+          h('span', { text: 'Walls' })),
+        h('p', { class: 'empty-note', text: 'Walls along the floor outline.' }),
       ),
       this.shapeSection(id),
       section('Walkways',

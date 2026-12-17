@@ -42,6 +42,8 @@ export interface TreeBlock extends Omit<Block, 'floorId' | 'type' | 'groupId'> {
   walkwayMinGap?: number;
   /** Floor: true when the floor has its own storey height (absent = uses settings.floorHeight). */
   ownHeight?: boolean;
+  /** Floor or room: thin walls along the outline (rooms get a door opening). */
+  walls?: boolean;
   /** Group: hidden in the editor while working on what's under it. */
   hidden?: boolean;
   /** Building: ground level on the site, in metres. */
@@ -119,6 +121,7 @@ export function upgradeMap(map: MapData): MapDoc {
     if (f.surface !== undefined) b.surface = f.surface;
     if (f.shape !== undefined) b.floorShape = f.shape;
     if (f.walkwayMinGap !== undefined) b.walkwayMinGap = f.walkwayMinGap;
+    if (f.walls !== undefined) b.walls = f.walls;
     return b;
   });
 
@@ -239,6 +242,7 @@ export function flattenDoc(doc: MapDoc): MapData {
     if (b.surface !== undefined) f.surface = b.surface;
     if (b.floorShape !== undefined) f.shape = b.floorShape;
     if (b.walkwayMinGap !== undefined) f.walkwayMinGap = b.walkwayMinGap;
+    if (b.walls !== undefined) f.walls = b.walls;
     return f;
   });
 
@@ -254,7 +258,7 @@ export function flattenDoc(doc: MapDoc): MapData {
     groups.push(g);
   }
 
-  // Only kinds the flat map knows; walls, elevators and doorways come in later steps.
+  // Only kinds the flat map knows (containers — building, floor, group — were handled above).
   const blocks: Block[] = [];
   for (const tb of doc.blocks) {
     if (!BLOCK_TYPES.includes(tb.kind as BlockType)) continue;

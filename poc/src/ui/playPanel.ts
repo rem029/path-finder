@@ -1,4 +1,5 @@
 import { findRoute, type RouteStep } from '../core/pathfinder.ts';
+import { buildingOf } from '../core/buildings.ts';
 import { store } from '../core/store.ts';
 import { h, icon } from './dom.ts';
 import { hasDetails, isDestination, isStartPoint, logoSrc, safeUrl, visitorRole, type Block } from '../core/types.ts';
@@ -9,7 +10,8 @@ import { findBySlug, slugMap } from '../core/slug.ts';
 import { sheetHead } from './inspector.ts';
 
 const WALK_SPEED = 1.3; // m/s
-const LEVEL_SECONDS: Record<string, number> = { stairs: 20, escalator: 30 };
+/** Seconds per connector step; elevator includes waiting plus the ride; doorways add no extra time beyond walking. */
+const LEVEL_SECONDS: Record<string, number> = { stairs: 20, escalator: 30, elevator: 45, doorway: 0 };
 /** A screen link resets to its start after this long without interaction, ready for the next visitor. */
 const KIOSK_IDLE_MS = 90_000;
 
@@ -642,6 +644,22 @@ export class PlayPanel {
           ? stepItem('walk', 'walk', `Walk ${Math.round(s.distance)} m along ${s.along.label}`, floorName(s.floorId), focus('block', s.along.blockId))
           : stepItem('walk', 'walk', `Walk ${Math.round(s.distance)} m`, floorName(s.floorId), focus('floor', s.floorId));
       case 'connector':
+        if (s.type === 'doorway') {
+          const map = store.map;
+          const fromFloor = store.floor(s.fromFloorId);
+          const toFloor = store.floor(s.toFloorId);
+          const fromB = map && fromFloor ? buildingOf(map, fromFloor) : undefined;
+          const toB = map && toFloor ? buildingOf(map, toFloor) : undefined;
+          let text: string;
+          if (!toB && fromB) text = `Leave by ${s.label}`;
+          else if (toB && !fromB) text = `Enter ${toB.name} by ${s.label}`;
+          else if (toB && fromB && toB.id !== fromB.id) text = `Cross ${s.label} to ${toB.name}`;
+          else text = `Go through ${s.label}`;
+          return stepItem('door', 'conn', text, floorName(s.toFloorId), focus('block', s.blockId), s.notice);
+        }
+        if (s.type === 'elevator') {
+          return stepItem('elevator', 'conn', `Take ${s.label} to ${floorName(s.toFloorId)}`, 'Elevator', focus('block', s.blockId), s.notice);
+        }
         return stepItem(s.type === 'stairs' ? 'stairs' : 'escalator', 'conn',
           // Labels like "Atrium escalator (up)" already say the direction.
           /\b(up|down)\b/i.test(s.label) ? `Take ${s.label} to ${floorName(s.toFloorId)}` : `Take ${s.label} ${s.up ? 'up' : 'down'} to ${floorName(s.toFloorId)}`,

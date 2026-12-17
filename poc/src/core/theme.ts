@@ -204,6 +204,8 @@ export function sceneVars(t: MapTheme): Record<string, string> {
     '--tag-line': light ? alpha(t.text, 0.12) : 'transparent',
     '--tag-stairs': light ? '#8a5a12' : '#ffd9a0',
     '--tag-escalator': light ? '#1d6f64' : '#9ee8dc',
+    '--tag-elevator': light ? '#265380' : '#a8d0f8',
+    '--tag-doorway': light ? '#7d5b28' : '#e6cfa3',
     '--route': t.route,
   };
 }

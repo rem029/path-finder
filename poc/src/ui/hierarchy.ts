@@ -8,9 +8,9 @@ type DragPayload =
   | { kind: 'floor'; floorId: string };
 let dragging: DragPayload | null = null;
 
-const TYPE_ORDER: BlockType[] = ['room', 'marker', 'kiosk', 'stairs', 'escalator', 'walkway', 'obstacle'];
+const TYPE_ORDER: BlockType[] = ['room', 'marker', 'kiosk', 'stairs', 'escalator', 'elevator', 'doorway', 'walkway', 'obstacle', 'wall'];
 const TYPE_NAME: Record<BlockType, string> = {
-  room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', stairs: 'Stairs', escalator: 'Escalator', kiosk: 'Screen', marker: 'Marker',
+  room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', wall: 'Wall', stairs: 'Stairs', escalator: 'Escalator', elevator: 'Elevator', doorway: 'Doorway', kiosk: 'Screen', marker: 'Marker',
 };
 
 /** Left panel: floors (top floor first) with their groups and blocks, like Unity's hierarchy. */

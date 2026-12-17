@@ -16,6 +16,9 @@ const INFO: Record<BlockType, { name: string; tip: string }> = {
   escalator: { name: 'Escalator', tip: 'Like stairs, preferred by routes, can be one-way.' },
   kiosk: { name: 'Screen', tip: 'An on-site screen. Its own visitor link starts routes here. Place it on a walkway.' },
   marker: { name: 'Marker', tip: 'A place with no block (ATM, meeting point, info point). Click a walkway to drop a pin.' },
+  wall: { name: 'Wall', tip: 'Blocks the way, like a thin obstacle.' },
+  elevator: { name: 'Elevator', tip: 'Step-free ride between many floors.' },
+  doorway: { name: 'Doorway', tip: 'Links a building entrance or bridge to another floor.' },
 };
 
 /** Bottom bar under the scene: block types to draw, active floor switcher and a contextual hint. */
@@ -35,13 +38,14 @@ export class Palette {
     this.hint = hint;
     this.floorName = h('span', { class: 'floor-switch__name' });
     const blocks = BLOCK_TYPES.map((t, i) => {
+      const key = String((i + 1) % 10);
       const b = h('button', {
-        class: 'block-btn', title: `${INFO[t].name} (${i + 1}): ${INFO[t].tip}`,
+        class: 'block-btn', title: `${INFO[t].name} (${key}): ${INFO[t].tip}`,
         onclick: () => (store.tool === 'draw' && store.drawType === t ? store.setTool('move') : store.setTool('draw', t)),
       },
         h('span', { class: `block-btn__swatch block-btn__swatch--${t}`, style: `--c:${TYPE_DEFAULTS[t].color}` }),
         h('span', { class: 'block-btn__name', text: INFO[t].name }),
-        h('kbd', { text: String(i + 1) })) as HTMLButtonElement;
+        h('kbd', { text: key })) as HTMLButtonElement;
       b.setAttribute('aria-label', `Draw ${INFO[t].name.toLowerCase()}`);
       this.buttons.set(t, b);
       return b;

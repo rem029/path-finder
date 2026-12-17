@@ -105,7 +105,7 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
     }
     if (ctrl || e.altKey) return;
 
-    // Shift 1–6: show or hide a block type while editing (the Show menu).
+    // Shift 1–7: show or hide a block type while editing (the Show menu).
     const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
     if (e.shiftKey && digit && SHOW_TYPES[Number(digit) - 1]) {
       e.preventDefault();
@@ -119,7 +119,8 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
     if (key === 'q') store.setTool('hand');
     else if (key === 'w') store.setTool('move');
     else if (key === 'r') store.setTool('scale');
-    else if (/^[1-7]$/.test(e.key)) store.setTool('draw', BLOCK_TYPES[Number(e.key) - 1]);
+    else if (/^[1-9]$/.test(e.key) && BLOCK_TYPES[Number(e.key) - 1]) store.setTool('draw', BLOCK_TYPES[Number(e.key) - 1]);
+    else if (e.key === '0' && BLOCK_TYPES[9]) store.setTool('draw', BLOCK_TYPES[9]);
     else if (e.key === 'Escape') {
       if (store.tool === 'draw') store.setTool('move');
       else store.select(null);

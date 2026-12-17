@@ -129,7 +129,7 @@ export class EditorTools {
       this.gizmo.attach(mesh);
       this.attachedId = b.id;
       this.gizmo.setMode(store.tool === 'scale' && !isPoint(b.type) ? 'scale' : 'translate');
-      const tall = b.type === 'room' || b.type === 'obstacle';
+      const tall = b.type === 'room' || b.type === 'obstacle' || b.type === 'wall';
       this.gizmo.showY = store.tool === 'scale' && tall;
     }
     if (store.tool !== 'draw' || store.mode !== 'edit') { this.preview.visible = false; this.preview.removeFromParent(); }
@@ -309,7 +309,7 @@ export class EditorTools {
     const b = store.block(this.attachedId);
     const floor = b && store.floor(b.floorId);
     if (!mesh || !b || !floor) return;
-    const flat = !(b.type === 'room' || b.type === 'obstacle');
+    const flat = !(b.type === 'room' || b.type === 'obstacle' || b.type === 'wall');
     mesh.scale.x = THREE.MathUtils.clamp(Math.round(mesh.scale.x), 1, floor.gridW);
     mesh.scale.z = THREE.MathUtils.clamp(Math.round(mesh.scale.z), 1, floor.gridH);
     mesh.scale.y = flat ? b.height : THREE.MathUtils.clamp(mesh.scale.y, 0.5, 30);

@@ -1,0 +1,281 @@
+/**
+ * Pure geometry for thin room and floor walls (plan 03, step 4). No three.js, no store.
+ *
+ * A room with `walls: true` gets thin walls around its outline with one 2-cell door opening on the
+ * side touching the most walkway. Both the scene (which draws the walls) and the pathfinder (which
+ * only enters a walled room through its door) share `roomDoor` so the route always lands at the door.
+ */
+import type { Block, Floor } from './types.ts';
+import { isConnector } from './types.ts';
+import { blockCellTest, blockOutline, isPlainBox, type Pt, trimsTo } from './blockShape.ts';
+import { floorContains, shapeOutline } from './shape.ts';
+
+export type DoorSide = 'top' | 'right' | 'bottom' | 'left';
+
+export interface RoomDoor {
+  side: DoorSide;
+  /** Walkable outside cells forming the door threshold (1 or 2 adjacent cells). */
+  cells: { x: number; y: number }[];
+}
+
+/** One straight wall segment in floor cells: [x0, y0, x1, y1]. */
+export type WallSegment = [number, number, number, number];
+
+/** Tie-breaking order when two sides touch the same number of walkable cells. */
+const SIDE_ORDER: DoorSide[] = ['bottom', 'right', 'top', 'left'];
+const EPS = 1e-4;
+
+/** Walkable cell mask for one floor, matching pathfinder.ts (walkways + connectors, minus obstacles & walls). */
+function walkableMask(floor: Floor, blocksOnFloor: Block[]): Uint8Array {
+  const { gridW, gridH } = floor;
+  const walkable = new Uint8Array(gridW * gridH);
+  const paint = (b: Block, fn: (i: number, x: number, y: number) => void) => {
+    const covers = blockCellTest(b, floor);
+    for (let y = Math.max(0, b.y); y < Math.min(gridH, b.y + b.h); y++) {
+      for (let x = Math.max(0, b.x); x < Math.min(gridW, b.x + b.w); x++) {
+        if (covers(x, y)) fn(y * gridW + x, x, y);
+      }
+    }
+  };
+  for (const b of blocksOnFloor) {
+    if (b.floorId !== floor.id) continue;
+    if (b.type === 'walkway') {
+      const trim = trimsTo(b, floor);
+      paint(b, (i, x, y) => { if (!trim || floorContains(floor, x + 0.5, y + 0.5)) walkable[i] = 1; });
+    } else if (isConnector(b.type)) {
+      paint(b, (i) => { walkable[i] = 1; });
+    }
+  }
+  for (const b of blocksOnFloor) {
+    if (b.floorId !== floor.id) continue;
+    if (b.type === 'obstacle' || b.type === 'wall') paint(b, (i) => { walkable[i] = 0; });
+  }
+  return walkable;
+}
+
+/** Collects walkable outside cells touching a plain rectangular room, grouped by side. */
+function rectOutsideCells(room: Block, floor: Floor, walkable: Uint8Array): Record<DoorSide, { x: number; y: number }[]> {
+  const { gridW, gridH } = floor;
+  const bySide: Record<DoorSide, { x: number; y: number }[]> = { top: [], right: [], bottom: [], left: [] };
+  const add = (side: DoorSide, x: number, y: number) => {
+    if (x >= 0 && y >= 0 && x < gridW && y < gridH && walkable[y * gridW + x]) bySide[side].push({ x, y });
+  };
+  for (let x = room.x; x < room.x + room.w; x++) {
+    add('top', x, room.y - 1);
+    add('bottom', x, room.y + room.h);
+  }
+  for (let y = room.y; y < room.y + room.h; y++) {
+    add('left', room.x - 1, y);
+    add('right', room.x + room.w, y);
+  }
+  return bySide;
+}
+
+/** Collects walkable outside cells adjacent to a shaped room's covered cells, grouped by side. */
+function shapedOutsideCells(room: Block, floor: Floor, walkable: Uint8Array): Record<DoorSide, { x: number; y: number }[]> {
+  const { gridW, gridH } = floor;
+  const covers = blockCellTest(room, floor);
+  const inside = new Set<number>();
+  for (let y = room.y; y < room.y + room.h; y++) {
+    for (let x = room.x; x < room.x + room.w; x++) {
+      if (covers(x, y)) inside.add(y * gridW + x);
+    }
+  }
+  if (!inside.size) return rectOutsideCells(room, floor, walkable);
+
+  const bySide: Record<DoorSide, { x: number; y: number }[]> = { top: [], right: [], bottom: [], left: [] };
+  const seen: Record<DoorSide, Set<number>> = { top: new Set(), right: new Set(), bottom: new Set(), left: new Set() };
+  const dirs: [DoorSide, number, number][] = [['top', 0, -1], ['right', 1, 0], ['bottom', 0, 1], ['left', -1, 0]];
+  for (let y = room.y; y < room.y + room.h; y++) {
+    for (let x = room.x; x < room.x + room.w; x++) {
+      if (!inside.has(y * gridW + x)) continue;
+      for (const [side, dx, dy] of dirs) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= gridW || ny >= gridH) continue;
+        const ni = ny * gridW + nx;
+        const inBox = nx >= room.x && nx < room.x + room.w && ny >= room.y && ny < room.y + room.h;
+        if ((inBox && inside.has(ni)) || !walkable[ni] || seen[side].has(ni)) continue;
+        seen[side].add(ni);
+        bySide[side].push({ x: nx, y: ny });
+      }
+    }
+  }
+  return bySide;
+}
+
+/** Picks the 2 adjacent cells nearest the middle of `side` (or 1 if no adjacent pair exists). */
+function pickDoorCells(room: Block, side: DoorSide, cells: { x: number; y: number }[]): { x: number; y: number }[] {
+  const horiz = side === 'top' || side === 'bottom';
+  const mid = horiz ? room.x + room.w / 2 : room.y + room.h / 2;
+  const sorted = [...cells].sort((a, b) => (horiz ? a.x - b.x || a.y - b.y : a.y - b.y || a.x - b.x));
+
+  let bestPair: [{ x: number; y: number }, { x: number; y: number }] | null = null;
+  let bestPairDist = Infinity;
+  for (let i = 0; i < sorted.length; i++) {
+    for (let j = i + 1; j < sorted.length; j++) {
+      const a = sorted[i], b = sorted[j];
+      const adjacent = horiz ? a.y === b.y && b.x === a.x + 1 : a.x === b.x && b.y === a.y + 1;
+      if (!adjacent) continue;
+      const pairMid = horiz ? a.x + 1 : a.y + 1;
+      const d = Math.abs(pairMid - mid);
+      if (d < bestPairDist - 1e-9) {
+        bestPairDist = d;
+        bestPair = [a, b];
+      }
+    }
+  }
+  if (bestPair) return bestPair;
+
+  let best = sorted[0];
+  let bestDist = Infinity;
+  for (const c of sorted) {
+    const d = Math.abs((horiz ? c.x + 0.5 : c.y + 0.5) - mid);
+    if (d < bestDist - 1e-9) {
+      bestDist = d;
+      best = c;
+    }
+  }
+  return [best];
+}
+
+/**
+ * Finds the door for a walled room: the side with the most adjacent walkable cells (ties: bottom,
+ * right, top, left), and the 2 adjacent outside cells nearest the middle of that side (1 if only
+ * one exists). Null when no side touches a walkway. Deterministic.
+ */
+export function roomDoor(room: Block, blocksOnFloor: Block[], floor: Floor): RoomDoor | null {
+  const walkable = walkableMask(floor, blocksOnFloor);
+  const bySide = isPlainBox(room, floor)
+    ? rectOutsideCells(room, floor, walkable)
+    : shapedOutsideCells(room, floor, walkable);
+
+  let bestSide: DoorSide | null = null;
+  let bestCells: { x: number; y: number }[] = [];
+  for (const side of SIDE_ORDER) {
+    if (bySide[side].length > bestCells.length) {
+      bestSide = side;
+      bestCells = bySide[side];
+    }
+  }
+  if (!bestSide) return null;
+  return { side: bestSide, cells: pickDoorCells(room, bestSide, bestCells) };
+}
+
+/** Closed polygon loop → non-degenerate line segments. */
+function loopSegments(pts: Pt[]): WallSegment[] {
+  const out: WallSegment[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-6) out.push([a[0], a[1], b[0], b[1]]);
+  }
+  return out;
+}
+
+/** Subtracts an axis-aligned box [x0, x1] × [y0, y1] from one segment, returning the kept 0, 1 or 2 pieces. */
+function subtractBox(seg: WallSegment, x0: number, y0: number, x1: number, y1: number): WallSegment[] {
+  const [ax, ay, bx, by] = seg;
+  const dx = bx - ax, dy = by - ay;
+  let t0 = 0, t1 = 1;
+  const clip = (p: number, q: number) => {
+    if (Math.abs(p) < 1e-12) return q >= 0;
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+    else { if (t < t0) return false; if (t < t1) t1 = t; }
+    return true;
+  };
+  const hits = clip(-dx, ax - x0) && clip(dx, x1 - ax) && clip(-dy, ay - y0) && clip(dy, y1 - ay);
+  if (!hits || t1 - t0 <= 1e-6) return [seg];
+  const out: WallSegment[] = [];
+  if (t0 > 1e-6) out.push([ax, ay, ax + dx * t0, ay + dy * t0]);
+  if (t1 < 1 - 1e-6) out.push([ax + dx * t1, ay + dy * t1, bx, by]);
+  return out;
+}
+
+/**
+ * Wall segments for a room's outline in floor cells, with a gap for `door` (when given).
+ * Plain rectangles use exact edge splits; other shapes use `blockOutline` clipped by the 1-cell
+ * door band inside the room's bounding box edge.
+ */
+export function roomWallSegments(room: Block, door: RoomDoor | null, floor?: Floor | null): WallSegment[] {
+  const x0 = room.x, y0 = room.y, x1 = room.x + room.w, y1 = room.y + room.h;
+  const hasDoor = !!door && door.cells.length > 0;
+
+  if (isPlainBox(room, floor)) {
+    const out: WallSegment[] = [];
+    const spanX = hasDoor && (door.side === 'top' || door.side === 'bottom')
+      ? [Math.max(x0, Math.min(...door.cells.map((c) => c.x))), Math.min(x1, Math.max(...door.cells.map((c) => c.x)) + 1)]
+      : null;
+    const spanY = hasDoor && (door.side === 'left' || door.side === 'right')
+      ? [Math.max(y0, Math.min(...door.cells.map((c) => c.y))), Math.min(y1, Math.max(...door.cells.map((c) => c.y)) + 1)]
+      : null;
+
+    const addH = (y: number, cut: number[] | null) => {
+      if (!cut || cut[1] <= cut[0]) { out.push([x0, y, x1, y]); return; }
+      if (cut[0] > x0) out.push([x0, y, cut[0], y]);
+      if (cut[1] < x1) out.push([cut[1], y, x1, y]);
+    };
+    const addV = (x: number, cut: number[] | null) => {
+      if (!cut || cut[1] <= cut[0]) { out.push([x, y0, x, y1]); return; }
+      if (cut[0] > y0) out.push([x, y0, x, cut[0]]);
+      if (cut[1] < y1) out.push([x, cut[1], x, y1]);
+    };
+
+    addH(y0, door?.side === 'top' ? spanX : null);
+    addV(x1, door?.side === 'right' ? spanY : null);
+    addH(y1, door?.side === 'bottom' ? spanX : null);
+    addV(x0, door?.side === 'left' ? spanY : null);
+    return out;
+  }
+
+  const { outer, holes } = blockOutline(room, floor);
+  let segs = loopSegments(outer);
+  if (hasDoor) {
+    // 1-cell band inside the room's bounding box edge, inset slightly on the span & inner edges so
+    // perpendicular walls touching the door jambs or opposite wall (on 1-cell rooms) stay intact.
+    let bx0: number, by0: number, bx1: number, by1: number;
+    if (door.side === 'top' || door.side === 'bottom') {
+      const d0 = Math.max(x0, Math.min(...door.cells.map((c) => c.x)));
+      const d1 = Math.min(x1, Math.max(...door.cells.map((c) => c.x)) + 1);
+      bx0 = d0 + EPS;
+      bx1 = d1 - EPS;
+      if (door.side === 'top') { by0 = y0 - EPS; by1 = y0 + Math.min(1, room.h) - EPS; }
+      else { by0 = y1 - Math.min(1, room.h) + EPS; by1 = y1 + EPS; }
+    } else {
+      const d0 = Math.max(y0, Math.min(...door.cells.map((c) => c.y)));
+      const d1 = Math.min(y1, Math.max(...door.cells.map((c) => c.y)) + 1);
+      by0 = d0 + EPS;
+      by1 = d1 - EPS;
+      if (door.side === 'left') { bx0 = x0 - EPS; bx1 = x0 + Math.min(1, room.w) - EPS; }
+      else { bx0 = x1 - Math.min(1, room.w) + EPS; bx1 = x1 + EPS; }
+    }
+    if (bx1 > bx0 && by1 > by0) {
+      segs = segs.flatMap((s) => subtractBox(s, bx0, by0, bx1, by1));
+    }
+  }
+  for (const h of holes) segs.push(...loopSegments(h));
+  return segs;
+}
+
+/**
+ * Wall segments along a floor's outline (grid rectangle, or smooth shape including any hole),
+ * with gaps cut where doorways on that floor overlap the outline.
+ */
+export function floorWallSegments(floor: Floor, blocksOnFloor: Block[] = []): WallSegment[] {
+  let segs: WallSegment[];
+  if (!floor.shape || floor.shape.kind === 'grid') {
+    segs = [
+      [0, 0, floor.gridW, 0],
+      [floor.gridW, 0, floor.gridW, floor.gridH],
+      [floor.gridW, floor.gridH, 0, floor.gridH],
+      [0, floor.gridH, 0, 0],
+    ];
+  } else {
+    const { outer, hole } = shapeOutline(floor.shape);
+    segs = [...loopSegments(outer), ...(hole ? loopSegments(hole) : [])];
+  }
+  for (const b of blocksOnFloor) {
+    if (b.floorId !== floor.id || b.type !== 'doorway') continue;
+    segs = segs.flatMap((s) => subtractBox(s, b.x - EPS, b.y - EPS, b.x + b.w + EPS, b.y + b.h + EPS));
+  }
+  return segs;
+}

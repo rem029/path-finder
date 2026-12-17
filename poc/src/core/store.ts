@@ -3,7 +3,7 @@ import { Emitter } from './emitter.ts';
 import type { RouteResult } from './pathfinder.ts';
 import type { Block, BlockGroup, BlockType, Building, Floor, MapData } from './types.ts';
 import { TYPE_DEFAULTS, isConnector, isPoint } from './types.ts';
-import { buildingOf, floorElevation as calcFloorElevation, floorsIn as containerFloors, floorWorldRect } from './buildings.ts';
+import { blockSiteRect, buildingOf, floorElevation as calcFloorElevation, floorsIn as containerFloors, floorWorldRect, fromSite } from './buildings.ts';
 import { checkWalkways, gapRects, type WalkwayCheck } from './walkways.ts';
 import { unreachablePlaces } from './pathfinder.ts';
 import type { PickableShape } from './blockShape.ts';
@@ -46,7 +46,8 @@ export const SHOW_TYPES: { key: string; label: string; types: BlockType[] }[] = 
   { key: 'walkway', label: 'Walkways', types: ['walkway'] },
   { key: 'room', label: 'Rooms', types: ['room'] },
   { key: 'obstacle', label: 'Obstacles', types: ['obstacle'] },
-  { key: 'connector', label: 'Stairs & escalators', types: ['stairs', 'escalator'] },
+  { key: 'wall', label: 'Walls', types: ['wall'] },
+  { key: 'connector', label: 'Stairs, lifts & doors', types: ['stairs', 'escalator', 'elevator', 'doorway'] },
   { key: 'kiosk', label: 'Screens', types: ['kiosk'] },
   { key: 'marker', label: 'Markers', types: ['marker'] },
 ];
@@ -175,6 +176,7 @@ class Store extends Emitter<Events> {
     if (!f || !this.map) return '';
     if (!this.buildings().length) return f.name;
     const b = buildingOf(this.map, f);
+    if (!b && f.name === 'Site') return f.name;
     return `${b ? b.name : 'Site'} · ${f.name}`;
   }
   floor(id: string | null) {
@@ -435,8 +437,13 @@ class Store extends Emitter<Events> {
       ...(this.drawShape !== 'rect' && !isPoint(type) ? { shape: this.drawShape } : {}),
     };
     if (this.hiddenTypes.has(type)) {
-      const key = SHOW_TYPES.find((t) => t.types.includes(type))!.key;
-      this.toggleShow(key);
+      const entry = SHOW_TYPES.find((t) => t.types.includes(type));
+      if (entry) this.toggleShow(entry.key);
+      else {
+        const next = new Set(this.hiddenTypes);
+        next.delete(type);
+        this.setHiddenTypes(next);
+      }
     }
     this.update((m) => m.blocks.push(block));
     this.select({ kind: 'block', id: block.id });
@@ -453,6 +460,8 @@ class Store extends Emitter<Events> {
         m.blocks.forEach((o) => o.linkId === b.linkId && (o.direction = patch.direction!));
       }
       if (patch.type && !isConnector(patch.type)) b.linkId = null;
+      if (patch.type && patch.type !== 'room') delete b.walls;
+      if (patch.walls === false) delete b.walls;
     }, { coalesce });
   }
 
@@ -852,6 +861,113 @@ class Store extends Emitter<Events> {
     });
   }
 
+  /**
+   * Adds a linked copy of an elevator on every other floor of the same container (building or site)
+   * that does not already have one in its link, in one undoable update. Returns how many were added.
+   */
+  addElevatorOnEveryFloor(blockId: string): number {
+    if (!this.map) return 0;
+    const src = this.block(blockId);
+    const srcFloor = src ? this.floor(src.floorId) : null;
+    if (!src || !srcFloor || src.type !== 'elevator') return 0;
+    const floors = containerFloors(this.map, buildingOf(this.map, srcFloor)?.id ?? null);
+    const linkedFloors = new Set<string>([src.floorId]);
+    if (src.linkId) {
+      for (const b of this.map.blocks) if (b.linkId === src.linkId) linkedFloors.add(b.floorId);
+    }
+    const targets = floors.filter((f) => !linkedFloors.has(f.id));
+    if (!targets.length) return 0;
+    const linkId = src.linkId ?? uid();
+    const { groupId: _groupId, ...base } = src;
+    const copies: Block[] = targets.map((target) => {
+      const w = Math.min(src.w, target.gridW);
+      const h = Math.min(src.h, target.gridH);
+      return {
+        ...base,
+        id: uid(),
+        floorId: target.id,
+        linkId,
+        slug: null,
+        w,
+        h,
+        x: Math.max(0, Math.min(src.x, target.gridW - w)),
+        y: Math.max(0, Math.min(src.y, target.gridH - h)),
+      };
+    });
+    this.update((m) => {
+      const live = m.blocks.find((b) => b.id === blockId);
+      if (live) live.linkId = linkId;
+      m.blocks.push(...copies);
+    });
+    return copies.length;
+  }
+
+  /**
+   * Adds a linked copy of a doorway at the same site cells on the closest-in-elevation floor of
+   * another building (or the site) that covers the doorway's site centre, in one undoable update.
+   * Returns the target floor's id, or null when no eligible floor covers that spot.
+   */
+  addDoorwayOtherSide(blockId: string): string | null {
+    const map = this.map;
+    if (!map) return null;
+    const src = this.block(blockId);
+    const srcFloor = src ? this.floor(src.floorId) : null;
+    if (!src || !srcFloor || src.type !== 'doorway') return null;
+
+    const rect = blockSiteRect(map, srcFloor, src);
+    const cx = (rect.x0 + rect.x1) / 2;
+    const cy = (rect.y0 + rect.y1) / 2;
+    const srcContainer = buildingOf(map, srcFloor)?.id ?? null;
+    const srcElev = calcFloorElevation(map, srcFloor);
+
+    const linkedDoorFloors = new Set<string>();
+    if (src.linkId) {
+      for (const b of map.blocks) {
+        if (b.type === 'doorway' && b.linkId === src.linkId) linkedDoorFloors.add(b.floorId);
+      }
+    }
+
+    let target: Floor | null = null;
+    let bestDiff = Infinity;
+    for (const f of map.floors) {
+      if ((buildingOf(map, f)?.id ?? null) === srcContainer) continue;
+      if (linkedDoorFloors.has(f.id)) continue;
+      const fr = floorWorldRect(map, f);
+      if (cx < fr.x0 || cx > fr.x1 || cy < fr.y0 || cy > fr.y1) continue;
+      const diff = Math.abs(calcFloorElevation(map, f) - srcElev);
+      if (diff < bestDiff) { bestDiff = diff; target = f; }
+    }
+    if (!target) return null;
+
+    const a = fromSite(map, target, rect.x0, rect.y0);
+    const c = fromSite(map, target, rect.x1, rect.y1);
+    const rx0 = Math.round(Math.min(a.x, c.x));
+    const ry0 = Math.round(Math.min(a.y, c.y));
+    const rx1 = Math.round(Math.max(a.x, c.x));
+    const ry1 = Math.round(Math.max(a.y, c.y));
+    const w = Math.max(1, Math.min(target.gridW, rx1 - rx0));
+    const h = Math.max(1, Math.min(target.gridH, ry1 - ry0));
+    const x = Math.max(0, Math.min(target.gridW - w, rx0));
+    const y = Math.max(0, Math.min(target.gridH - h, ry0));
+
+    const linkId = src.linkId ?? uid();
+    const { groupId: _groupId, ...base } = src;
+    const copy: Block = {
+      ...base,
+      id: uid(),
+      floorId: target.id,
+      linkId,
+      slug: null,
+      x, y, w, h,
+    };
+    this.update((m) => {
+      const live = m.blocks.find((b) => b.id === blockId);
+      if (live) live.linkId = linkId;
+      m.blocks.push(copy);
+    });
+    return target.id;
+  }
+
   linkConnectors(a: string, b: string) {
     const A = this.block(a);
     const B = this.block(b);
@@ -1096,6 +1212,7 @@ class Store extends Emitter<Events> {
       if (!f) return;
       Object.assign(f, patch);
       if (f.height === undefined) delete f.height;
+      if (f.walls === false) delete f.walls;
     }, { coalesce });
   }
 }

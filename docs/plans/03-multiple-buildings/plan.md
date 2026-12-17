@@ -1,6 +1,6 @@
 # 03 · Multiple buildings (everything is a block)
 
-Status: In progress. Steps 1–3 (tree model + converter; nested groups, hierarchy as a tree, Base section; buildings and floor heights) built and checked 2026-12-17; step 4 (walls and elevators) next.
+Status: In progress. Steps 1–3 (tree model + converter; nested groups, hierarchy as a tree, Base section; buildings and floor heights) built and checked 2026-12-17; step 4 (walls and elevators) built and checked 2026-12-18; step 5 (doorways across grids) built and checked 2026-12-18; step 6 (visitor page and demo) next.
 
 ## Goal
 
@@ -244,6 +244,76 @@ Old maps have no buildings: every floor sits on the layout (the site), stacked a
   - The map's "Floor height" field becomes the default storey height.
 - **Not in this step**: building names in the visitor floor picker and search (step 6); routes between
   buildings (step 5, doorways).
+
+## Step 4 in detail: walls and elevators
+
+Still the flat model: two new block types, and a "Walls" switch on rooms and floors.
+
+- **Model** (`types.ts`): `BlockType` gains `'wall'` and `'elevator'`.
+  - `isConnector` covers elevators.
+  - `Block.walls?: boolean` (rooms) and `Floor.walls?: boolean` (outline walls). Absent = no walls.
+  - Defaults: wall dark grey, 3 m high; elevator steel blue, 0.3 m high.
+- **Wall blocks** are drawn like rooms; a wall is usually a 1-cell-wide line.
+  - Routes treat a wall like an obstacle. Tidy walkways cuts walkway under walls.
+  - Walls are never places and are hidden from visitors' lists.
+- **Walls switch on a room** (`src/core/walls.ts`, new; scene only, never painted on the grid):
+  - Thin walls (0.15 m) follow the room's outline, with a 2-cell door.
+  - The door is on the side that touches the most walkway, as near the middle of that side as possible.
+  - Routes reach a walled room only through its door, so the route ends where the door is drawn.
+- **Walls switch on a floor:** thin walls along the floor's outline (rectangle or smooth shape), with no
+  gaps yet. Doorways (step 5) will cut the entrances.
+- **Cutaway:**
+  - In the editor, walls stand at full height; the Show menu has a "Walls" item to hide them.
+  - In Play and on the visitor page, every wall (blocks and switches) is cut down to 1 m, so you can always
+    see into rooms from above.
+  - This replaces "hidden from outside" in the plan above: simpler, and readable from every angle.
+- **Elevator:** a connector like stairs, but step-free.
+  - Elevators sharing a link join every pair of their floors (one ride from G to 3F), both ways.
+  - The cost is a fixed wait plus a little per level, so routes take the lift for longer trips.
+  - Inspector: "Add on every floor" puts a linked elevator at the same cells on every other floor of its
+    building (or the site).
+  - Step text: "Take <label> to <floor>".
+- **Storage:** both new fields go through `validate.ts`, `db.ts` (`storedBlock`/`storedFloor` must keep
+  them) and the tree (TreeBlock kinds `wall` and `elevator` already exist; `flattenDoc` keeps them).
+- **Not in this step:** doors in floor walls (step 5, doorways); wall thickness other than whole cells for
+  wall blocks.
+
+## Step 5 in detail: doorways across grids
+
+Still the flat model: one new block type that joins two grids side by side (building ↔ site, building ↔
+building), and a world heuristic so routes find their way between buildings.
+
+- **Model** (`types.ts`): `BlockType` gains `'doorway'` (draw key 0). `isConnector` covers it, so it is
+  walkable, linkable and listed under the Show menu's "Stairs, lifts & doors". Default: warm sand colour,
+  0.1 m high. Visitors: hidden until it gets details (like stairs). The tree kind `doorway` already exists;
+  `flattenDoc` now keeps it.
+- **Site positions** (`buildings.ts`): `toSite(map, floor, x, y)` and `fromSite(map, floor, sx, sy)` turn
+  floor cells into site cells and back (building position and quarter turns), plus `blockSiteRect`.
+- **Routes** (`pathfinder.ts`):
+  - Doorways sharing a link join every pair, both ways, step-free (allowed when avoiding stairs), unless
+    closed. Direction is ignored.
+  - Cost = the site distance between the two doorway centres in cells (at least 1), so a skybridge drawn
+    as two doorways costs its real length. That distance counts as walking in `distance`; it is not a
+    floor change.
+  - Mixed link groups (a doorway linked to stairs) keep the old consecutive-level behaviour.
+  - Heuristic: on a grid in the destination's building (or on the site when the destination is there):
+    as today. On any other grid: straight-line site distance to the destination's rectangle. This assumes
+    linked stairs and lifts sit at about the same cells on each floor, as "Add on…" places them.
+  - Old maps (no doorways, everything on the site) route exactly as before.
+- **Step text** (`playPanel.ts`), from the floors on each side:
+  - Into a building: "Enter Tower A by North door". Out to the site: "Leave by North door".
+  - Between buildings: "Cross Skybridge to Mall · 2F".
+  - An unnamed doorway reads "the door". Icon: door. Doorways add no extra time beyond walking.
+- **Floor walls get gaps:** `floorWallSegments(floor, blocksOnFloor)` cuts the wall where a doorway on that
+  floor overlaps the outline.
+- **Editor:**
+  - Inspector "Floor link" for a doorway: no "Add on floor above/below" or Direction; instead
+    "Add the other side": a linked doorway at the same site cells on the nearest-in-height floor of another
+    building or the site that covers that spot, in one update. Toast "Added on <floor>" or
+    "No floor there to link to".
+  - "Link to existing…" works as for stairs.
+- **Not in this step:** building names in the visitor floor picker and search (step 6); outdoor or covered
+  paths (decision 5).
 
 ## Open questions (answered above)
 

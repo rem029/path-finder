@@ -1,4 +1,4 @@
-import type { Building, Floor, MapData } from './types.ts';
+import type { Block, Building, Floor, MapData } from './types.ts';
 
 /** Where a floor sits on the site: building position & quarter turns (0 on site) and base elevation in metres. */
 export interface FloorPlacement {
@@ -94,4 +94,41 @@ export function floorWorldRect(map: MapData, floor: Floor): WorldRect {
   if (t === 2) return { x0: x - w, y0: y - h, x1: x, y1: y };
   if (t === 3) return { x0: x, y0: y - w, x1: x + h, y1: y };
   return { x0: x, y0: y, x1: x + w, y1: y + h };
+}
+
+/**
+ * Turns floor-cell coordinates into site-cell coordinates using the floor's placement (quarter turns
+ * clockwise about the placement corner, matching `floorWorldRect`). Works for fractional coordinates.
+ */
+export function toSite(map: MapData, floor: Floor, x: number, y: number): { x: number; y: number } {
+  const { x: px, y: py, turn } = floorPlacement(map, floor);
+  const t = ((turn % 4) + 4) % 4;
+  if (t === 1) return { x: px - y + 0, y: py + x + 0 };
+  if (t === 2) return { x: px - x + 0, y: py - y + 0 };
+  if (t === 3) return { x: px + y + 0, y: py - x + 0 };
+  return { x: px + x + 0, y: py + y + 0 };
+}
+
+/** Exact inverse of `toSite`: turns site-cell coordinates into floor-cell coordinates. */
+export function fromSite(map: MapData, floor: Floor, sx: number, sy: number): { x: number; y: number } {
+  const { x: px, y: py, turn } = floorPlacement(map, floor);
+  const dx = sx - px;
+  const dy = sy - py;
+  const t = ((turn % 4) + 4) % 4;
+  if (t === 1) return { x: dy + 0, y: -dx + 0 };
+  if (t === 2) return { x: -dx + 0, y: -dy + 0 };
+  if (t === 3) return { x: -dy + 0, y: dx + 0 };
+  return { x: dx + 0, y: dy + 0 };
+}
+
+/** Axis-aligned footprint of a block's box on the site, in site cells. */
+export function blockSiteRect(map: MapData, floor: Floor, b: Pick<Block, 'x' | 'y' | 'w' | 'h'>): WorldRect {
+  const a = toSite(map, floor, b.x, b.y);
+  const c = toSite(map, floor, b.x + b.w, b.y + b.h);
+  return {
+    x0: Math.min(a.x, c.x),
+    y0: Math.min(a.y, c.y),
+    x1: Math.max(a.x, c.x),
+    y1: Math.max(a.y, c.y),
+  };
 }

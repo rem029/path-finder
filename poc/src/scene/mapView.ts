@@ -6,10 +6,11 @@ import { holeRadii, shapeOutline, shapeRadii } from '../core/shape.ts';
 import { blockOutline, isPlainBox, pointInPolygon, polygonArea, trimsTo } from '../core/blockShape.ts';
 import type { FloorShape } from '../core/types.ts';
 import { store } from '../core/store.ts';
-import { buildingOf, floorPlacement, floorsIn } from '../core/buildings.ts';
+import { buildingOf, floorPlacement, floorsIn, storeyHeight } from '../core/buildings.ts';
 import { gapRects, type WalkwayCheck } from '../core/walkways.ts';
+import { floorWallSegments, roomDoor, roomWallSegments, type WallSegment } from '../core/walls.ts';
 import type { Block, BlockType, Floor } from '../core/types.ts';
-import { isConnector, isPoint, isStartPoint, logoSrc, visitorRole } from '../core/types.ts';
+import { TYPE_DEFAULTS, isConnector, isPoint, isStartPoint, logoSrc, visitorRole } from '../core/types.ts';
 import { blockColor, contrast, mix, themeOf } from '../core/theme.ts';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
@@ -37,6 +38,9 @@ const MARKER_PIN = mergeGeometries([
   new THREE.SphereGeometry(0.22, 24, 16).translate(0.5, 0.78, 0.5),
 ])!;
 const SLAB_THICKNESS = 0.12;
+const WALL_THICKNESS = 0.15;
+/** Max height of walls (blocks and thin outline walls) in Play and visitor modes so rooms stay visible from above. */
+const WALL_CUTAWAY_HEIGHT = 1;
 
 /** Repeating surface patterns so connectors read differently from rooms at a glance. */
 function patternTexture(type: BlockType) {
@@ -48,6 +52,25 @@ function patternTexture(type: BlockType) {
   g.fillStyle = 'rgba(0,0,0,0.28)';
   if (type === 'stairs') {
     for (let y = 0; y < 64; y += 16) g.fillRect(0, y, 64, 5);
+  } else if (type === 'elevator') {
+    // Framed cab with up/down arrows.
+    g.lineWidth = 4;
+    g.strokeStyle = 'rgba(0,0,0,0.28)';
+    g.strokeRect(8, 8, 48, 48);
+    g.beginPath();
+    g.moveTo(32, 16); g.lineTo(42, 28); g.lineTo(22, 28); g.closePath();
+    g.moveTo(32, 48); g.lineTo(42, 36); g.lineTo(22, 36); g.closePath();
+    g.fill();
+  } else if (type === 'doorway') {
+    // Threshold bars with opposing chevrons.
+    g.fillRect(0, 4, 64, 6);
+    g.fillRect(0, 54, 64, 6);
+    g.lineWidth = 4;
+    g.strokeStyle = 'rgba(0,0,0,0.28)';
+    g.beginPath();
+    g.moveTo(22, 26); g.lineTo(32, 17); g.lineTo(42, 26);
+    g.moveTo(22, 38); g.lineTo(32, 47); g.lineTo(42, 38);
+    g.stroke();
   } else {
     g.lineWidth = 7;
     g.strokeStyle = 'rgba(0,0,0,0.28)';
@@ -79,6 +102,8 @@ interface FloorObjects {
   grid: THREE.LineSegments;
   outline: THREE.LineSegments;
   tag: CSS2DObject;
+  /** Thin room and floor outline walls (non-pickable; scaled in applyStyles for cutaway). */
+  walls: THREE.Mesh[];
   /** World → floor-local matrix, shared by clip shaders on this floor. */
   inv: THREE.Matrix4;
 }
@@ -259,6 +284,7 @@ export class MapView {
 
     for (const floor of map.floors) this.buildFloor(floor);
     for (const block of map.blocks) this.buildBlock(block);
+    for (const floor of map.floors) this.buildFloorWalls(floor);
     this.buildLinks();
     const t = themeOf(map.settings.theme);
     this.highlightMat.color.set(contrast(t.primary, t.ground) >= 3 ? t.primary : t.secondary);
@@ -282,6 +308,7 @@ export class MapView {
       f.grid.geometry.dispose();
       f.slab.geometry.dispose();
       f.outline.geometry.dispose();
+      f.walls.forEach((w) => { w.geometry.dispose(); (w.material as THREE.Material).dispose(); });
     });
     this.labels.forEach((l) => l.element.remove());
     this.floors.forEach((f) => f.tag.element.remove());
@@ -335,7 +362,39 @@ export class MapView {
     tag.center.set(0, 0);
 
     group.add(slab, grid, outline, tag);
-    this.floors.set(floor.id, { group, slab, grid, outline, tag, inv });
+    this.floors.set(floor.id, { group, slab, grid, outline, tag, walls: [], inv });
+  }
+
+  /** Builds thin outline walls for a floor (`floor.walls`) and any walled rooms (`room.walls`) on it. */
+  private buildFloorWalls(floor: Floor) {
+    const f = this.floors.get(floor.id);
+    const map = store.map;
+    if (!f || !map) return;
+    const theme = themeOf(map.settings.theme);
+    const blocksOnFloor = map.blocks.filter((b) => b.floorId === floor.id);
+    const addWalls = (segments: WallSegment[], height: number, color: string, wallBlockId?: string) => {
+      const geo = wallSegmentsGeometry(segments);
+      if (!geo) return;
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.8, metalness: 0 });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.scale.set(1, height, 1);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData = { wallHeight: height, ...(wallBlockId ? { wallBlockId } : {}) };
+      f.group.add(mesh);
+      f.walls.push(mesh);
+    };
+
+    if (floor.walls) {
+      addWalls(floorWallSegments(floor, blocksOnFloor), storeyHeight(map, floor), blockColor(theme, 'wall', TYPE_DEFAULTS.wall.color));
+    }
+    for (const b of blocksOnFloor) {
+      if (b.type !== 'room' || !b.walls) continue;
+      const door = roomDoor(b, blocksOnFloor, floor);
+      // Default rooms are 1 m high; give thin walls a full 3 m height unless the room is already tall (>= 2 m).
+      const h = b.height < 2 ? 3 : b.height;
+      addWalls(roomWallSegments(b, door, floor), h, mix(blockColor(theme, 'room', b.color), '#000000', 0.25), b.id);
+    }
   }
 
   private buildBlock(b: Block) {
@@ -372,7 +431,7 @@ export class MapView {
     floor.group.add(mesh);
     this.blockMeshes.set(b.id, mesh);
 
-    if (b.label && b.type !== 'walkway' && b.type !== 'obstacle') {
+    if (b.label && b.type !== 'walkway' && b.type !== 'obstacle' && b.type !== 'wall') {
       const el = document.createElement('div');
       const logo = logoSrc(b);
       el.className = `scene-tag scene-tag--${b.type}${logo ? ' scene-tag--img' : ''}`;
@@ -404,29 +463,44 @@ export class MapView {
     const map = store.map!;
     const groups = new Map<string, Block[]>();
     map.blocks.forEach((b) => b.linkId && (groups.get(b.linkId) ?? groups.set(b.linkId, []).get(b.linkId)!).push(b));
+    const addLine = (a: Block, b: Block, ay: number, by: number) => {
+      const pa = this.toWorld(a.floorId, a.x + a.w / 2, a.y + a.h / 2, ay);
+      const pb = this.toWorld(b.floorId, b.x + b.w / 2, b.y + b.h / 2, by);
+      if (pa.distanceTo(pb) < 0.05) return;
+      const geo = new THREE.BufferGeometry().setFromPoints([pa, pb]);
+      const line = new THREE.Line(
+        geo,
+        new THREE.LineDashedMaterial({ color: a.color, dashSize: 0.35, gapSize: 0.25, transparent: true, opacity: 0.9 }),
+      );
+      line.computeLineDistances();
+      line.userData = { floors: [a.floorId, b.floorId] };
+      this.links.add(line);
+    };
     for (const group of groups.values()) {
       const sorted = group
         .filter((b) => store.floor(b.floorId))
         .sort((a, b) => store.floor(a.floorId)!.level - store.floor(b.floorId)!.level);
+      if (sorted.every((b) => b.type === 'doorway')) {
+        for (let i = 0; i < sorted.length; i++) {
+          for (let j = i + 1; j < sorted.length; j++) {
+            const a = sorted[i], b = sorted[j];
+            if (a.floorId !== b.floorId) addLine(a, b, a.height + 0.04, b.height + 0.04);
+          }
+        }
+        continue;
+      }
       for (let i = 0; i < sorted.length - 1; i++) {
         const a = sorted[i], b = sorted[i + 1];
-        const pa = this.toWorld(a.floorId, a.x + a.w / 2, a.y + a.h / 2, a.height);
-        const pb = this.toWorld(b.floorId, b.x + b.w / 2, b.y + b.h / 2, 0.02);
-        const geo = new THREE.BufferGeometry().setFromPoints([pa, pb]);
-        const line = new THREE.Line(
-          geo,
-          new THREE.LineDashedMaterial({ color: a.color, dashSize: 0.35, gapSize: 0.25, transparent: true, opacity: 0.9 }),
-        );
-        line.computeLineDistances();
-        line.userData = { floors: [a.floorId, b.floorId] };
-        this.links.add(line);
+        addLine(a, b, a.height, 0.02);
       }
     }
   }
 
   /** Active floor fully visible; other floors faded while editing; hidden floors removed. */
   applyStyles() {
-    const editing = store.mode === 'edit';
+    const editing = store.mode === 'edit' && !store.readOnly;
+    const cutaway = !editing;
+    const hideWalls = editing && store.hiddenTypes.has('wall');
     for (const [id, f] of this.floors) {
       const floor = store.floor(id)!;
       const active = id === store.activeFloorId;
@@ -446,9 +520,20 @@ export class MapView {
         if (child instanceof THREE.Mesh && child.userData.blockId) {
           const blk = store.block(child.userData.blockId);
           child.visible = !(blk && store.isHiddenInEditor(blk));
+          if (blk?.type === 'wall') {
+            child.scale.y = cutaway ? Math.min(blk.height, WALL_CUTAWAY_HEIGHT) : blk.height;
+          }
           this.fade(child.material as THREE.Material, dim ? DIM_OPACITY : 1);
           child.castShadow = !dim && child.scale.y > 0.1;
         }
+      });
+      f.walls.forEach((w) => {
+        const owner = w.userData.wallBlockId ? store.block(w.userData.wallBlockId) : null;
+        w.visible = !hideWalls && !(owner && store.isHiddenInEditor(owner));
+        const fullH = (w.userData.wallHeight as number) ?? 3;
+        w.scale.y = cutaway ? Math.min(fullH, WALL_CUTAWAY_HEIGHT) : fullH;
+        this.fade(w.material as THREE.Material, dim ? DIM_OPACITY : 1);
+        w.castShadow = !dim && w.scale.y > 0.1;
       });
     }
     // "Current floor": the active floor, or the top visible floor if the active one is hidden.
@@ -587,6 +672,25 @@ function setOpacity(mat: THREE.Material, opacity: number) {
   mat.transparent = transparent;
   mat.opacity = opacity;
   mat.depthWrite = !transparent || opacity > 0.5;
+}
+
+/** Merged unit-height thin wall boxes (y ∈ [0, 1]) along floor-cell segments [x0, y0, x1, y1]. */
+function wallSegmentsGeometry(segments: WallSegment[], thickness = WALL_THICKNESS): THREE.BufferGeometry | null {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const [x0, y0, x1, y1] of segments) {
+    const dx = x1 - x0, dz = y1 - y0;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-4) continue;
+    // Extending each segment by `thickness` closes corner miters cleanly without notches.
+    const box = new THREE.BoxGeometry(len + thickness, 1, thickness);
+    box.rotateY(-Math.atan2(dz, dx));
+    box.translate((x0 + x1) / 2, 0.5, (y0 + y1) / 2);
+    parts.push(box);
+  }
+  if (!parts.length) return null;
+  const merged = mergeGeometries(parts) ?? parts[0];
+  parts.forEach((p) => p !== merged && p.dispose());
+  return merged;
 }
 
 /** Slab made only of the cells covered by this floor's blocks (round buildings, open atriums). */

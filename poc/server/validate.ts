@@ -80,6 +80,7 @@ export function parseMap(id: string, body: any): MapData {
     surface: f.surface === 'blocks' ? 'blocks' : 'grid',
     shape: parseShape(f.shape),
     ...(int(f.walkwayMinGap, 0, 400, 0) ? { walkwayMinGap: int(f.walkwayMinGap, 0, 400, 0) } : {}),
+    ...(f.walls === true ? { walls: true } : {}),
   }));
   const floorIds = new Set(floors.map((f) => f.id));
   if (floors.some((f) => !f.id) || floorIds.size !== floors.length) throw new Error('Floor ids must be unique');
@@ -129,6 +130,7 @@ export function parseMap(id: string, body: any): MapData {
     const notice = str(b.notice, 120).trim();
     if (notice) block.notice = notice;
     if (b.closed === true && isConnector(block.type)) block.closed = true;
+    if (b.walls === true && block.type === 'room') block.walls = true;
     if (!block.id || blockIds.has(block.id)) throw new Error('Block ids must be unique');
     if (!floorIds.has(block.floorId)) throw new Error(`Block ${block.id} references an unknown floor`);
     blockIds.add(block.id);

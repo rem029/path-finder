@@ -179,6 +179,7 @@ function storedFloor(f: Floor): Floor {
     ...(f.walkwayMinGap ? { walkwayMinGap: f.walkwayMinGap } : {}),
     ...(f.buildingId ? { buildingId: f.buildingId } : {}),
     ...(f.height !== undefined ? { height: f.height } : {}),
+    ...(f.walls ? { walls: true } : {}),
   };
 }
 
@@ -213,6 +214,7 @@ function formJson(b: Block) {
   if (b.visitor) f.visitor = b.visitor;
   if (b.notice) f.notice = b.notice;
   if (b.closed) f.closed = true;
+  if (b.walls) f.walls = true;
   return Object.keys(f).length ? JSON.stringify(f) : null;
 }
 

@@ -85,6 +85,9 @@ part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host cont
   (`"<map name>::<label>"` → files), not in git. Reuse existing licensed photos; keep their credits.
 - Browser checks: use the public URL. The editor keeps the open map in localStorage `wayfinder:map`;
   put the user's value back after a test.
+- Test new features on their own map, never on the user's maps: create one (`POST /api/maps`) and name it
+  after what it tests, e.g. `Test · Plan 03 step 4: walls & elevators`. Keep it so the user can open it,
+  and say its name in the reply.
 
 ## Demos (published)
 `/v/demo-office`, `/v/demo-mall`, `/v/demo-theme-park`, `/v/demo-oasis`, `/v/demo-food-hall` (plan 01: groups),

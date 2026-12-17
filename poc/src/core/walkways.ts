@@ -10,7 +10,7 @@ import { maskToRects } from './rects.ts';
 type Rect = { x: number; y: number; w: number; h: number };
 
 /** Blocks that walkway under them is wasted on. Screens and markers are pins that stand on a walkway on purpose. */
-const COVERS = new Set(['room', 'obstacle', 'stairs', 'escalator']);
+const COVERS = new Set(['room', 'obstacle', 'wall', 'stairs', 'escalator', 'elevator', 'doorway']);
 
 export interface WalkwayCheck {
   /** gap[y][x]: bare floor cell that Tidy fills (small patches below the floor's minimum already left out). */
