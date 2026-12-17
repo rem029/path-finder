@@ -60,7 +60,12 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
       e.preventDefault();
       if (e.shiftKey) {
         if (sel?.kind === 'group') { const n = name(); store.ungroup(sel.id); toast(`Ungrouped ${n}`); }
-        else if (ids.some((id) => store.block(id)?.groupId)) { store.removeFromGroup(ids); toast('Removed from the group'); }
+        else if (ids.some((id) => store.block(id)?.groupId)) {
+          store.removeFromGroup(ids);
+          const parents = new Set(ids.map((id) => store.block(id)?.groupId ?? null));
+          const only = parents.size === 1 ? store.group([...parents][0]) : null;
+          toast(only ? `Moved to ${only.name}` : parents.size === 1 && parents.has(null) ? 'Removed from the group' : 'Moved up one level');
+        }
       } else if (ids.length && sel?.kind !== 'group') {
         const g = store.groupSelection(ids);
         if (g) toast(`Grouped ${ids.length} block${ids.length > 1 ? 's' : ''} as “${g.name}”`);

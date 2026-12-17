@@ -14,7 +14,7 @@ import { ViewCube } from './viewCube.ts';
 export class Viewport {
   readonly cam: CameraController;
   readonly mapView = new MapView();
-  readonly routeView = new RouteView();
+  readonly routeView = new RouteView((id, x, y, h) => this.mapView.toWorld(id, x, y, h));
   readonly tools: EditorTools;
   readonly cube: ViewCube;
   private renderer: THREE.WebGLRenderer;
@@ -131,10 +131,12 @@ export class Viewport {
         return;
       }
       const { kind, id } = t;
-      const box = kind === 'block' ? this.mapView.blockBox(id) : this.mapView.floorBox(id);
+      const box = kind === 'block' ? this.mapView.blockBox(id)
+        : kind === 'building' ? this.mapView.buildingBox(id)
+        : this.mapView.floorBox(id);
       // A screen is one cell: show its surroundings, not just the pillar.
       if (box && kind === 'block' && isPoint(store.block(id)?.type ?? 'room')) box.expandByVector(new THREE.Vector3(13, 0, 13));
-      if (box) this.cam.focus(box);
+      if (box && !box.isEmpty()) this.cam.focus(box);
     });
   }
 
@@ -312,6 +314,7 @@ export class Viewport {
     const sel = store.selection;
     const ids = store.selectedIds();
     if (ids.length) store.focusBlocks(ids);
+    else if (sel?.kind === 'building') store.focus('building', sel.id);
     else if (sel?.kind === 'floor') store.focus('floor', sel.id);
     else if (store.activeFloorId) store.focus('floor', store.activeFloorId);
   }

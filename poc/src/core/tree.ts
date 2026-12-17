@@ -2,14 +2,18 @@
  * The map as a block tree (plan 03, "everything is a block"), nested like frames in Figma:
  *
  *   Layout (the map) → Building → Floor → blocks, with groups anywhere below a floor.
+ *   Floors may also sit directly on the layout (the site, parentId = null).
  *
  * Every item is a `TreeBlock` with a `parentId` (null = on the layout) and a `kind`. Positions are in
- * the parent's cells, so moving a group moves everything in it. In step 1 the tree is only the storage
- * format: `upgradeMap` turns today's flat `MapData` into a `MapDoc` and `flattenDoc` turns it back,
- * losslessly, so the editor, scene, pathfinder and visitor page keep working on `MapData`.
+ * the parent's cells, so moving a group or building moves everything in it. The tree is the storage
+ * format: `upgradeMap` turns flat `MapData` into a version-2 `MapDoc` (explicit building blocks,
+ * site floors at the root, per-floor storey heights) and `flattenDoc` turns it back losslessly.
+ * Version-1 docs (saved before buildings existed) have their implicit `building-1` dropped so their
+ * floors land on the site unchanged.
  */
-import type { Block, BlockGroup, BlockType, Direction, Floor, FloorShape, MapData, MapSettings } from './types.ts';
+import type { Block, BlockGroup, BlockType, Building, Direction, Floor, FloorShape, MapData, MapSettings } from './types.ts';
 import { BLOCK_TYPES } from './types.ts';
+import { storeyHeight } from './buildings.ts';
 
 /** What a block does. Containers: building, floor, group. Everything else sits on a floor or in a group. */
 export type BlockKind =
@@ -36,6 +40,8 @@ export interface TreeBlock extends Omit<Block, 'floorId' | 'type' | 'groupId'> {
   floorShape?: FloorShape | null;
   /** Floor: Tidy walkways leaves bare patches smaller than this many cells alone. */
   walkwayMinGap?: number;
+  /** Floor: true when the floor has its own storey height (absent = uses settings.floorHeight). */
+  ownHeight?: boolean;
   /** Group: hidden in the editor while working on what's under it. */
   hidden?: boolean;
   /** Building: ground level on the site, in metres. */
@@ -44,7 +50,7 @@ export interface TreeBlock extends Omit<Block, 'floorId' | 'type' | 'groupId'> {
 
 /** The stored map: settings plus one flat list of tree blocks (parents linked by `parentId`). */
 export interface MapDoc {
-  version: 1;
+  version: 1 | 2;
   id: string;
   name: string;
   settings: Omit<MapSettings, 'groups'>;
@@ -71,29 +77,44 @@ export const NESTING: Record<BlockKind, (BlockKind | 'layout')[]> = {
   marker: ON_FLOOR,
 };
 
-const BUILDING_ID = 'building-1';
 const WHITE = '#ffffff';
 const BOTH: Direction = 'both';
 
-/** Flat map → tree: one building holding every floor; plan 01 groups become group blocks. */
+/**
+ * Flat map → version-2 tree: one building block per entry in `map.buildings`, floors under their
+ * building (or directly on the layout when on the site), groups on their floor or inside their parent
+ * group at the bounding box of every block under them. Order: buildings, floors, groups (parents
+ * before children), then the other blocks in their original order.
+ */
 export function upgradeMap(map: MapData): MapDoc {
   const { groups = [], ...settings } = map.settings;
+  const buildingList = map.buildings ?? [];
+  const buildingIds = new Set(buildingList.map((b) => b.id));
 
-  const building: TreeBlock = {
-    id: BUILDING_ID, parentId: null, kind: 'building', label: 'Building',
-    x: 0, y: 0,
-    w: Math.max(1, ...map.floors.map((f) => f.gridW)),
-    h: Math.max(1, ...map.floors.map((f) => f.gridH)),
-    height: 0, color: WHITE, linkId: null, direction: BOTH,
-  };
+  const buildingBlocks = buildingList.map((b): TreeBlock => {
+    const own = map.floors.filter((f) => f.buildingId === b.id);
+    const tb: TreeBlock = {
+      id: b.id, parentId: null, kind: 'building', label: b.name,
+      x: b.x, y: b.y,
+      w: Math.max(1, ...own.map((f) => f.gridW)),
+      h: Math.max(1, ...own.map((f) => f.gridH)),
+      height: 0, color: WHITE, linkId: null, direction: BOTH,
+    };
+    if (b.turn !== undefined) tb.turn = b.turn;
+    if (b.elevation !== undefined) tb.elevation = b.elevation;
+    return tb;
+  });
 
   const floors = map.floors.map((f): TreeBlock => {
     const b: TreeBlock = {
-      id: f.id, parentId: BUILDING_ID, kind: 'floor', label: f.name,
+      id: f.id,
+      parentId: f.buildingId && buildingIds.has(f.buildingId) ? f.buildingId : null,
+      kind: 'floor', label: f.name,
       x: 0, y: 0, w: f.gridW, h: f.gridH,
-      height: map.settings.floorHeight, color: WHITE, linkId: null, direction: BOTH,
+      height: storeyHeight(map, f), color: WHITE, linkId: null, direction: BOTH,
       level: f.level, visible: f.visible,
     };
+    if (f.height !== undefined) b.ownHeight = true;
     if (f.onDemand !== undefined) b.onDemand = f.onDemand;
     if (f.surface !== undefined) b.surface = f.surface;
     if (f.shape !== undefined) b.floorShape = f.shape;
@@ -101,18 +122,51 @@ export function upgradeMap(map: MapData): MapDoc {
     return b;
   });
 
-  // A block joins its group only when the group exists and sits on the block's floor.
+  // A block joins its group only when the group exists and sits on the block's floor; a group sits in
+  // its parent group the same way.
   const groupOf = (b: Block) => groups.find((g) => g.id === b.groupId && g.floorId === b.floorId);
+  const parentOf = (g: BlockGroup) => groups.find((p) => p !== g && p.id === g.parentId && p.floorId === g.floorId);
+  /** The group and every group above it, nearest first (stops if parents loop). */
+  const chain = (g: BlockGroup | undefined) => {
+    const out: BlockGroup[] = [];
+    for (let p = g; p && !out.includes(p); p = parentOf(p)) out.push(p);
+    return out;
+  };
 
-  const groupBlocks = groups.map((g): TreeBlock => {
-    const members = map.blocks.filter((b) => groupOf(b) === g);
-    const x = members.length ? Math.min(...members.map((b) => b.x)) : 0;
-    const y = members.length ? Math.min(...members.map((b) => b.y)) : 0;
-    const w = members.length ? Math.max(...members.map((b) => b.x + b.w)) - x : 1;
-    const h = members.length ? Math.max(...members.map((b) => b.y + b.h)) - y : 1;
+  // Parents before children, otherwise the original order (so flattenDoc gives the same order back).
+  const ordered: BlockGroup[] = [];
+  for (const g of groups) for (const p of chain(g).reverse()) if (!ordered.includes(p)) ordered.push(p);
+
+  // Each group's bounding box in floor cells: every block under it, nested groups included.
+  const box = new Map<BlockGroup, { x: number; y: number; w: number; h: number }>();
+  for (const b of map.blocks) {
+    for (const g of chain(groupOf(b))) {
+      const r = box.get(g);
+      if (!r) { box.set(g, { x: b.x, y: b.y, w: b.w, h: b.h }); continue; }
+      const x1 = Math.max(r.x + r.w, b.x + b.w), y1 = Math.max(r.y + r.h, b.y + b.h);
+      r.x = Math.min(r.x, b.x);
+      r.y = Math.min(r.y, b.y);
+      r.w = x1 - r.x;
+      r.h = y1 - r.y;
+    }
+  }
+  // A group with no blocks (only in unchecked input) is 1 × 1 at its parent's corner.
+  for (const g of ordered) {
+    if (box.has(g)) continue;
+    const p = parentOf(g);
+    const at = p ? box.get(p) : undefined;
+    box.set(g, { x: at?.x ?? 0, y: at?.y ?? 0, w: 1, h: 1 });
+  }
+
+  // Group blocks are placed relative to their parent: the floor, or the parent group's box.
+  const groupBlocks = ordered.map((g): TreeBlock => {
+    const parent = parentOf(g);
+    const at = box.get(g)!;
+    const origin = parent ? box.get(parent)! : { x: 0, y: 0 };
     const b: TreeBlock = {
-      id: g.id, parentId: g.floorId, kind: 'group', label: g.name,
-      x, y, w, h, height: 0, color: WHITE, linkId: null, direction: BOTH,
+      id: g.id, parentId: parent ? parent.id : g.floorId, kind: 'group', label: g.name,
+      x: at.x - origin.x, y: at.y - origin.y, w: at.w, h: at.h,
+      height: 0, color: WHITE, linkId: null, direction: BOTH,
     };
     if (g.hidden !== undefined) b.hidden = g.hidden;
     return b;
@@ -121,17 +175,17 @@ export function upgradeMap(map: MapData): MapDoc {
   const blocks = map.blocks.map((b): TreeBlock => {
     const { floorId, type, groupId: _groupId, ...rest } = b;
     const g = groupOf(b);
-    const gb = g ? groupBlocks.find((x) => x.id === g.id)! : null;
+    const at = g ? box.get(g)! : null;
     return {
       ...rest,
       parentId: g ? g.id : floorId,
       kind: type,
-      x: gb ? b.x - gb.x : b.x,
-      y: gb ? b.y - gb.y : b.y,
+      x: at ? b.x - at.x : b.x,
+      y: at ? b.y - at.y : b.y,
     };
   });
 
-  const doc: MapDoc = { version: 1, id: map.id, name: map.name, settings, blocks: [building, ...floors, ...groupBlocks, ...blocks] };
+  const doc: MapDoc = { version: 2, id: map.id, name: map.name, settings, blocks: [...buildingBlocks, ...floors, ...groupBlocks, ...blocks] };
   if (map.updatedAt !== undefined) doc.updatedAt = map.updatedAt;
   return doc;
 }
@@ -162,12 +216,25 @@ function placeOnFloor(b: TreeBlock, byId: Map<string, TreeBlock>): Placement | n
   return p && p.kind === 'floor' ? { floorId: p.id, groupId, x, y } : null;
 }
 
-/** Tree → flat map: the exact reverse of `upgradeMap`. */
+/** Tree → flat map: the exact reverse of `upgradeMap` (version-1 building blocks are dropped). */
 export function flattenDoc(doc: MapDoc): MapData {
   const byId = new Map(doc.blocks.map((b) => [b.id, b]));
 
+  // Version-1 docs held an implicit `building-1` over every floor; drop it so those maps stay on the site.
+  const buildings: Building[] = doc.version === 2
+    ? doc.blocks.filter((b) => b.kind === 'building').map((b): Building => {
+      const out: Building = { id: b.id, name: b.label, x: b.x, y: b.y };
+      if (b.turn !== undefined) out.turn = b.turn;
+      if (b.elevation !== undefined) out.elevation = b.elevation;
+      return out;
+    })
+    : [];
+  const buildingIds = new Set(buildings.map((b) => b.id));
+
   const floors = doc.blocks.filter((b) => b.kind === 'floor').map((b): Floor => {
     const f: Floor = { id: b.id, name: b.label, level: b.level ?? 0, gridW: b.w, gridH: b.h, visible: b.visible ?? true };
+    if (b.parentId !== null && buildingIds.has(b.parentId)) f.buildingId = b.parentId;
+    if (b.ownHeight) f.height = b.height;
     if (b.onDemand !== undefined) f.onDemand = b.onDemand;
     if (b.surface !== undefined) f.surface = b.surface;
     if (b.floorShape !== undefined) f.shape = b.floorShape;
@@ -182,6 +249,8 @@ export function flattenDoc(doc: MapDoc): MapData {
     if (!at) continue;
     const g: BlockGroup = { id: b.id, name: b.label, floorId: at.floorId };
     if (b.hidden !== undefined) g.hidden = b.hidden;
+    // The nearest group above it; the group's own w/h are not part of the flat model.
+    if (at.groupId !== null) g.parentId = at.groupId;
     groups.push(g);
   }
 
@@ -193,7 +262,7 @@ export function flattenDoc(doc: MapDoc): MapData {
     if (!at) continue;
     const {
       parentId: _p, kind, level: _l, visible: _v, onDemand: _o, surface: _s, floorShape: _fs,
-      walkwayMinGap: _w, hidden: _h, elevation: _e, ...rest
+      walkwayMinGap: _w, hidden: _h, elevation: _e, ownHeight: _oh, ...rest
     } = tb;
     const b: Block = { ...rest, floorId: at.floorId, type: kind as BlockType, x: at.x, y: at.y };
     if (at.groupId !== null) b.groupId = at.groupId;
@@ -202,7 +271,11 @@ export function flattenDoc(doc: MapDoc): MapData {
 
   const settings: MapSettings = { ...doc.settings };
   if (groups.length) settings.groups = groups;
-  const map: MapData = { id: doc.id, name: doc.name, settings, floors, blocks };
+  const map: MapData = {
+    id: doc.id, name: doc.name, settings,
+    ...(buildings.length ? { buildings } : {}),
+    floors, blocks,
+  };
   if (doc.updatedAt !== undefined) map.updatedAt = doc.updatedAt;
   return map;
 }

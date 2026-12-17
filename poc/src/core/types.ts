@@ -149,6 +149,22 @@ export const CATEGORY_PRESETS: Record<string, { name: string; color: string }[]>
   ],
 };
 
+/**
+ * A building on the site holding a stack of floors. Absent buildings mean every floor sits on the
+ * layout (the site).
+ */
+export interface Building {
+  id: string;
+  name: string;
+  /** Top-left corner of the building's footprint on the site (after turning), in site cells. */
+  x: number;
+  y: number;
+  /** Quarter turns clockwise (0–3); the footprint turns in place, keeping its top-left at x, y. Absent = 0. */
+  turn?: number;
+  /** Ground level on the site in metres; absent = 0. */
+  elevation?: number;
+}
+
 export interface Floor {
   id: string;
   name: string;
@@ -156,6 +172,10 @@ export interface Floor {
   gridW: number;
   gridH: number;
   visible: boolean;
+  /** Building this floor belongs to; absent or null = on the layout (the site). */
+  buildingId?: string | null;
+  /** Storey height in metres; absent = `settings.floorHeight`. */
+  height?: number;
   /** Visitors only see this floor when their screen is on it or their route uses it (e.g. a small upper deck). */
   onDemand?: boolean;
   /** Floor surface: the whole grid (default) or only the cells under blocks (round buildings, atrium holes). */
@@ -212,12 +232,15 @@ import type { MapTheme } from './theme.ts';
 
 /**
  * A named set of blocks on one floor ("Food court", "North wing shops"), moved, copied and selected
- * together in the editor. Groups don't nest, and visitors never see them.
+ * together in the editor. A group may sit inside another group on the same floor ("Food court ›
+ * Stalls"); its blocks are then also the outer group's blocks. Visitors never see groups.
  */
 export interface BlockGroup {
   id: string;
   name: string;
   floorId: string;
+  /** The group it sits in, on the same floor. Absent or null = directly on the floor. */
+  parentId?: string | null;
   /** Editor only: hidden while working on what's under it (visitors always see every block). */
   hidden?: boolean;
 }
@@ -238,6 +261,8 @@ export interface MapData {
   id: string;
   name: string;
   settings: MapSettings;
+  /** Buildings on the site; absent or empty = no buildings, every floor sits on the site. */
+  buildings?: Building[];
   floors: Floor[];
   blocks: Block[];
   updatedAt?: string;

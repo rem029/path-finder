@@ -40,6 +40,7 @@ export class EditorTools {
     this.view = view;
 
     this.gizmo = new TransformControls(cam.camera, dom);
+    this.gizmo.setSpace('local');
     this.gizmo.setTranslationSnap(1);
     this.gizmo.setScaleSnap(1);
     this.gizmo.setSize(COARSE ? 1.5 : 0.9);
@@ -53,7 +54,6 @@ export class EditorTools {
     );
     this.preview.renderOrder = 5;
     this.preview.visible = false;
-    scene.add(this.preview);
 
     dom.addEventListener('pointerdown', this.onDown);
     dom.addEventListener('pointermove', this.onMove);
@@ -104,6 +104,7 @@ export class EditorTools {
         const x1 = Math.max(...blocks.map((b) => b.x + b.w)), y1 = Math.max(...blocks.map((b) => b.y + b.h));
         this.pivot.position.set(Math.round((x0 + x1) / 2), 0, Math.round((y0 + y1) / 2));
         floor.group.add(this.pivot);
+        this.pivot.updateWorldMatrix(true, false);
         this.multi = {
           ids, start: this.pivot.position.clone(), bounds: { x0, y0, x1, y1 },
           origin: new Map(ids.map((id) => [id, this.view.blockMeshes.get(id)?.position.clone() ?? new THREE.Vector3()])),
@@ -113,7 +114,7 @@ export class EditorTools {
         this.gizmo.setMode('translate');
         this.gizmo.showY = false;
       }
-      if (store.tool !== 'draw' || store.mode !== 'edit') this.preview.visible = false;
+      if (store.tool !== 'draw' || store.mode !== 'edit') { this.preview.visible = false; this.preview.removeFromParent(); }
       this.dom.dataset.tool = store.mode === 'play' ? 'play' : store.tool;
       return;
     }
@@ -124,13 +125,14 @@ export class EditorTools {
       this.gizmo.detach();
       this.attachedId = null;
     } else {
+      mesh.updateWorldMatrix(true, false);
       this.gizmo.attach(mesh);
       this.attachedId = b.id;
       this.gizmo.setMode(store.tool === 'scale' && !isPoint(b.type) ? 'scale' : 'translate');
       const tall = b.type === 'room' || b.type === 'obstacle';
       this.gizmo.showY = store.tool === 'scale' && tall;
     }
-    if (store.tool !== 'draw' || store.mode !== 'edit') this.preview.visible = false;
+    if (store.tool !== 'draw' || store.mode !== 'edit') { this.preview.visible = false; this.preview.removeFromParent(); }
     this.dom.dataset.tool = store.mode === 'play' ? 'play' : store.tool;
   }
 
@@ -148,7 +150,8 @@ export class EditorTools {
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -store.floorElevation(floor));
     const hit = this.ray.ray.intersectPlane(plane, new THREE.Vector3());
     if (!hit) return null;
-    let x = Math.floor(hit.x), y = Math.floor(hit.z);
+    const local = this.view.toFloor(floor.id, hit);
+    let x = Math.floor(local.x), y = Math.floor(local.y);
     if (clamp) {
       x = THREE.MathUtils.clamp(x, 0, floor.gridW - 1);
       y = THREE.MathUtils.clamp(y, 0, floor.gridH - 1);
@@ -163,10 +166,13 @@ export class EditorTools {
   }
 
   private showPreview(a: THREE.Vector2, b: THREE.Vector2) {
-    const floor = store.activeFloor()!;
+    const floor = store.activeFloor();
+    const floorObj = floor && this.view.floors.get(floor.id);
+    if (!floor || !floorObj) return;
+    if (this.preview.parent !== floorObj.group) floorObj.group.add(this.preview);
     const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y);
     const h = Math.min(TYPE_DEFAULTS[store.drawType].height, 1);
-    this.preview.position.set(x0, store.floorElevation(floor) + 0.01, y0);
+    this.preview.position.set(x0, 0.01, y0);
     this.preview.scale.set(Math.abs(a.x - b.x) + 1, Math.max(h, 0.06), Math.abs(a.y - b.y) + 1);
     (this.preview.material as THREE.MeshBasicMaterial).color.set(TYPE_DEFAULTS[store.drawType].color);
     this.preview.visible = true;
@@ -264,13 +270,16 @@ export class EditorTools {
       return;
     }
     if (store.tool === 'draw') return;
-    // Shift or Ctrl click adds or removes; a plain click on a grouped block selects its group
-    // (Alt-click or a second click picks the block itself).
+    // Shift or Ctrl click adds or removes; a plain click on a grouped block walks down its group
+    // path like Figma (outermost first, then each inner group, then the block; Alt-click picks the block).
     if (id && (e.shiftKey || e.ctrlKey || e.metaKey)) return store.toggleSelect(id);
     const b = id ? store.block(id) : null;
+    const path = b?.groupId ? store.groupPath(b.groupId) : [];
     const sel = store.selection;
-    if (b?.groupId && !e.altKey && !(sel?.kind === 'group' && sel.id === b.groupId) && !(sel?.kind === 'block' && sel.id === b.id)) {
-      return store.select({ kind: 'group', id: b.groupId });
+    if (b && path.length && !e.altKey && !(sel?.kind === 'block' && sel.id === b.id)) {
+      const idx = sel?.kind === 'group' ? path.findIndex((g) => g.id === sel.id) : -1;
+      if (idx === -1) return store.select({ kind: 'group', id: path[0].id });
+      if (idx < path.length - 1) return store.select({ kind: 'group', id: path[idx + 1].id });
     }
     store.select(id ? { kind: 'block', id } : store.activeFloorId ? { kind: 'floor', id: store.activeFloorId } : null);
   };

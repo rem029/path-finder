@@ -3,7 +3,9 @@ import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import type { RouteResult } from '../core/pathfinder.ts';
-import { store } from '../core/store.ts';
+
+/** Turns floor-local (x, y) cells + height above floor into world coordinates. */
+export type ToWorld = (floorId: string, x: number, y: number, h?: number) => THREE.Vector3;
 
 const ROUTE_COLOR = 0xffb02e;
 const LIFT = 0.35;
@@ -23,8 +25,10 @@ export class RouteView {
   private startPin: THREE.Group;
   private endPin: THREE.Group;
   private lines: Line2[] = [];
+  private toWorld: ToWorld;
 
-  constructor() {
+  constructor(toWorld: ToWorld) {
+    this.toWorld = toWorld;
     this.dash = new LineMaterial({ color: ROUTE_COLOR, linewidth: 5, dashed: true, dashSize: 0.9, gapSize: 0.45, transparent: true });
     this.under = new LineMaterial({ color: 0x1b1408, linewidth: 9, transparent: true, opacity: 0.6 });
     // Faint copy drawn through geometry, so hidden parts of the route are still hinted.
@@ -60,10 +64,7 @@ export class RouteView {
       this.group.visible = false;
       return;
     }
-    this.curve = route.points.map((p) => {
-      const f = store.floor(p.floorId)!;
-      return new THREE.Vector3(p.x, store.floorElevation(f) + LIFT, p.y);
-    });
+    this.curve = route.points.map((p) => this.toWorld(p.floorId, p.x, p.y, LIFT));
     this.lengths = [0];
     for (let i = 1; i < this.curve.length; i++) this.lengths.push(this.lengths[i - 1] + this.curve[i].distanceTo(this.curve[i - 1]));
     this.total = this.lengths[this.lengths.length - 1];

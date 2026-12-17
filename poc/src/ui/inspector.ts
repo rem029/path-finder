@@ -1,4 +1,5 @@
 import { store } from '../core/store.ts';
+import { buildingOf } from '../core/buildings.ts';
 import type { Block, BlockGroup, BlockShape, BlockType, Direction } from '../core/types.ts';
 import { BLOCK_SHAPES, floorTrims, radiiOf, shapeOf } from '../core/blockShape.ts';
 import { CATEGORY_PRESETS, MAX_INFO_ROWS, TYPE_DEFAULTS, hasDetails, imageUrl, isConnector, isPlace, isPoint, isStartPoint, logoSrc, safeUrl, visitorRole, visitorUrl } from '../core/types.ts';
@@ -44,15 +45,19 @@ export class Inspector {
     const sel = store.selection;
     const b = store.selectedBlock();
     const form = b ? `${b.shape ?? 'rect'}` : '';
-    const floors = store.sortedFloors().map((f) => `${f.id}:${f.level}:${f.name}:${f.shape?.kind ?? 'grid'}`).join(',');
+    const bGroup = b ? store.groupPath(b.groupId).map((g) => `${g.id}:${g.name}`).join('/') : '';
+    const buildings = store.buildings().map((x) => (sel?.kind === 'building' && sel.id === x.id ? x.id : `${x.id}:${x.name}`)).join(',');
+    const floors = store.sortedFloors().map((f) => `${f.id}:${f.level}:${f.name}:${f.buildingId ?? ''}:${f.height !== undefined ? 1 : 0}:${f.shape?.kind ?? 'grid'}`).join(',');
     const links = b ? store.linkedBlocks(b).map((x) => x.id).join(',') : '';
     const cats = (store.map?.settings.categories ?? []).map((c) => c.id).join(',');
     // Several blocks: their ids, types and shapes decide which fields show.
+    const g = sel?.kind === 'group' ? store.group(sel.id) : null;
     const many = sel?.kind === 'blocks' || sel?.kind === 'group'
-      ? store.selectedBlocks().map((x) => `${x.id}:${x.type}:${x.shape ?? 'rect'}:${x.groupId ?? ''}`).join(',') + (sel.kind === 'group' ? `:${store.group(sel.id)?.hidden}` : '')
+      ? store.selectedBlocks().map((x) => `${x.id}:${x.type}:${x.shape ?? 'rect'}:${x.groupId ?? ''}`).join(',')
+        + (g ? `:${g.hidden ?? ''}:${g.parentId ?? ''}:${store.group(g.parentId)?.name ?? ''}` : '')
       : '';
     const selId = sel ? (sel.kind === 'blocks' ? sel.ids.join(',') : sel.id) : '';
-    return [sel?.kind, selId, b?.type, form, b?.linkId, links, floors, store.map?.blocks.length, cats, many].join('|');
+    return [sel?.kind, selId, b?.type, form, bGroup, b?.linkId, links, buildings, floors, store.map?.blocks.length, cats, many].join('|');
   }
 
   render() {
@@ -66,9 +71,11 @@ export class Inspector {
     const body =
       block ? this.blockView(block)
       : ids.length > 1 || group ? this.multiView(ids, group)
+      : sel?.kind === 'building' && store.building(sel.id) ? this.buildingView(sel.id)
       : sel?.kind === 'floor' && store.floor(sel.id) ? this.floorView(sel.id)
       : this.mapView();
     const peek = block ? block.label || TYPE_LABEL[block.type] : group ? group.name : ids.length > 1 ? `${ids.length} blocks`
+      : sel?.kind === 'building' ? store.building(sel.id)?.name
       : sel?.kind === 'floor' ? store.floor(sel.id)?.name : store.map?.name;
     this.el.replaceChildren(sheetHead('Inspector', peek ?? ''), body);
   }
@@ -96,7 +103,46 @@ export class Inspector {
       h('span', { class: 'insp-header__icon' }, icon(group ? 'folder' : 'layers')),
       h('div', { class: 'insp-header__text' },
         h('strong', { text: group ? group.name : `${ids.length} blocks` }),
-        h('span', { class: 'muted', text: `${group ? `Group · ${ids.length} blocks · ` : ''}${typeText} · ${floor?.name ?? ''}` })));
+        h('span', { class: 'muted', text: `${group ? `Group · ${ids.length} blocks · ` : ''}${typeText} · ${floor ? store.floorTitle(floor.id) : ''}` })));
+
+    const baseSection = group ? (() => {
+      const bounds = () => {
+        const bs = store.groupBlocks(group.id);
+        if (!bs.length) return { x: 0, y: 0, w: 0, h: 0 };
+        const x0 = Math.min(...bs.map((b) => b.x));
+        const y0 = Math.min(...bs.map((b) => b.y));
+        const x1 = Math.max(...bs.map((b) => b.x + b.w));
+        const y1 = Math.max(...bs.map((b) => b.y + b.h));
+        return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+      };
+      const init = bounds();
+      const move = (axis: 'x' | 'y', v: number) => {
+        const cur = bounds();
+        const dx = axis === 'x' ? v - cur.x : 0;
+        const dy = axis === 'y' ? v - cur.y : 0;
+        if (dx || dy) store.moveBlocks(store.groupBlocks(group.id).map((x) => x.id), dx, dy, `group-${axis}:${group.id}`);
+      };
+      const xField = numberField('X', () => bounds().x, (v) => move('x', v), { min: 0, max: floor ? Math.max(0, floor.gridW - init.w) : undefined });
+      const yField = numberField('Y', () => bounds().y, (v) => move('y', v), { min: 0, max: floor ? Math.max(0, floor.gridH - init.h) : undefined });
+      const sizeText = h('span', { class: 'field__text' });
+      const sizeBound: Bound = {
+        el: h('div', { class: 'field' }, h('span', { class: 'field__label', text: 'Size' }), h('div', { class: 'field__control' }, sizeText)),
+        refresh: () => { const r = bounds(); sizeText.textContent = `${r.w} × ${r.h} cells`; },
+      };
+      sizeBound.refresh();
+      const parent = store.group(group.parentId);
+      const parentChip = parent
+        ? h('button', {
+          class: 'link-chip link-chip--folder', type: 'button', title: `Select ${parent.name}`,
+          onclick: () => store.select({ kind: 'group', id: parent.id }),
+        }, icon('folder'), h('span', { text: `In: ${parent.name}` }))
+        : null;
+      return section('Base',
+        this.bind(pairField('Position', xField, yField)),
+        this.bind(sizeBound),
+        parentChip,
+      );
+    })() : null;
 
     const groupSection = group
       ? section('Group',
@@ -105,7 +151,7 @@ export class Inspector {
           h('input', { type: 'checkbox', checked: !!group.hidden, onchange: (e: Event) => store.setGroupHidden(group.id, (e.target as HTMLInputElement).checked) }),
           h('span', { class: 'toggle__track' }),
           h('span', { text: 'Hide in the editor' })),
-        h('p', { class: 'empty-note', text: 'Hiding only affects the editor, so you can work on what\'s underneath. Visitors always see every block. Click a grouped block once for its group, again for the block itself.' }))
+        h('p', { class: 'empty-note', text: 'Hiding only affects the editor, so you can work on what\'s underneath. Visitors always see every block. Click a grouped block to step through its groups down to the block.' }))
       : null;
 
     // Shared look: colour, height, outline, corners, trimming, category.
@@ -180,19 +226,28 @@ export class Inspector {
         { disabled: !clip, title: clip ? `${clipWhat(clip)} from ${clip.from}` : 'Copy properties from a block first' }),
       h('button', { class: 'btn btn--danger', onclick: () => store.deleteBlocks(ids) }, icon('trash'), group ? 'Delete group and blocks' : `Delete ${ids.length} blocks`, h('kbd', { text: 'Del' })),
     );
-    return h('div', { class: 'panel__body' }, header, groupSection, look, details,
+    return h('div', { class: 'panel__body' }, header, baseSection, groupSection, look, details,
       h('p', { class: 'empty-note insp-tip', text: 'Move them with the gizmo or the arrow keys (Shift: 5 cells). Shift- or Ctrl-click adds or removes blocks; Shift-drag on the floor selects with a box.' }),
       actions);
   }
 
-  /** Which group a block is in (select it, or take the block out), or a hint to make one. */
+  /** Which group a block is in (full path, clicking any part selects that group), or a button to start one. */
   private groupRow(b: Block) {
-    const g = store.group(b.groupId);
+    const path = store.groupPath(b.groupId);
+    const crumbs: HTMLElement[] = [];
+    path.forEach((g, i) => {
+      if (i > 0) crumbs.push(h('span', { class: 'group-path__sep', 'aria-hidden': 'true', text: '›' }));
+      crumbs.push(h('button', {
+        class: 'group-path__part', type: 'button', title: `Select ${g.name}`,
+        onclick: () => store.select({ kind: 'group', id: g.id }),
+      }, i === 0 ? icon('folder') : null, h('span', { text: g.name })));
+    });
+    const outTitle = path.length > 1 ? `Move this block up to ${path[path.length - 2].name}` : 'Take this block out of the group';
     return h('div', { class: 'field' }, h('span', { class: 'field__label', text: 'Group' }),
-      h('div', { class: 'field__control btn-row' }, g
+      h('div', { class: 'field__control btn-row group-row' }, path.length
         ? [
-          h('button', { class: 'link-chip', type: 'button', title: 'Select the whole group', onclick: () => store.select({ kind: 'group', id: g.id }) }, icon('folder'), h('span', { text: g.name })),
-          h('button', { class: 'btn btn--sm btn--ghost', type: 'button', title: 'Take this block out of the group', onclick: () => store.removeFromGroup([b.id]) }, 'Remove'),
+          h('div', { class: 'group-path', role: 'group', 'aria-label': 'Group path' }, ...crumbs),
+          h('button', { class: 'btn btn--sm btn--ghost', type: 'button', title: outTitle, onclick: () => store.removeFromGroup([b.id]) }, 'Remove'),
         ]
         : [h('button', { class: 'btn btn--sm btn--ghost', type: 'button', title: 'Start a group with this block (Ctrl G). Shift-click more blocks first to group them together.', onclick: () => store.groupSelection([b.id]) }, icon('folder'), 'New group')]));
   }
@@ -203,12 +258,35 @@ export class Inspector {
     const get = () => store.block(id)!;
     const patch = (p: Partial<Block>, key?: string) => store.patchBlock(id, p, key);
     const floor = store.floor(b.floorId)!;
+    const shape = shapeOf(b);
 
     const header = h('div', { class: 'insp-header' },
       h('span', { class: `type-dot type-dot--${b.type}`, style: `--c:${b.color}` }),
       h('div', { class: 'insp-header__text' },
         h('strong', { text: b.label || TYPE_LABEL[b.type] }),
-        h('span', { class: 'muted', text: `${TYPE_LABEL[b.type]} · ${floor.name}` })),
+        h('span', { class: 'muted', text: `${TYPE_LABEL[b.type]} · ${store.floorTitle(b.floorId)}` })),
+    );
+
+    const xField = numberField('X', () => get().x, (v) => patch({ x: v }, `x:${id}`), { min: 0, max: floor.gridW - 1 });
+    const yField = numberField('Y', () => get().y, (v) => patch({ y: v }, `y:${id}`), { min: 0, max: floor.gridH - 1 });
+    const wField = numberField('W', () => get().w, (v) => patch({ w: v }, `w:${id}`), { min: 1, max: floor.gridW });
+    const hField = numberField('H', () => get().h, (v) => patch({ h: v }, `h:${id}`), { min: 1, max: floor.gridH });
+    const turn = !isPoint(b.type) && (shape === 'triangle' || shape === 'hexagon')
+      ? h('div', { class: 'field' },
+        h('span', { class: 'field__label', text: 'Turn' }),
+        h('div', { class: 'field__control btn-row' },
+          h('button', {
+            class: 'btn btn--sm', type: 'button', title: 'Turn a quarter',
+            onclick: () => store.patchBlock(id, { turn: ((get().turn ?? 0) + 1) % 4 }),
+          }, icon('rotate'), 'Turn 90°')))
+      : null;
+    const flat = b.type === 'walkway';
+    const base = section('Base',
+      this.bind(pairField('Position', xField, yField)),
+      isPoint(b.type) ? null : this.bind(pairField('Size', wField, hField)),
+      turn,
+      flat ? null : this.bind(numberField('Height', () => get().height, (v) => patch({ height: v }, `height:${id}`),
+        { min: 0.1, max: 30, step: 0.1, unit: 'm' })),
     );
 
     const general = section('Block',
@@ -222,18 +300,6 @@ export class Inspector {
       isPlace(b.type) ? this.bind(this.categoryField(id)) : null,
       hasSlug(b) ? this.bind(this.slugField(id)) : null,
       this.groupRow(b),
-    );
-
-    const xField = numberField('X', () => get().x, (v) => patch({ x: v }, `x:${id}`), { min: 0, max: floor.gridW - 1 });
-    const yField = numberField('Y', () => get().y, (v) => patch({ y: v }, `y:${id}`), { min: 0, max: floor.gridH - 1 });
-    const wField = numberField('W', () => get().w, (v) => patch({ w: v }, `w:${id}`), { min: 1, max: floor.gridW });
-    const hField = numberField('H', () => get().h, (v) => patch({ h: v }, `h:${id}`), { min: 1, max: floor.gridH });
-    const flat = b.type === 'walkway';
-    const transform = section('Transform',
-      this.bind(pairField('Position', xField, yField)),
-      isPoint(b.type) ? null : this.bind(pairField('Size', wField, hField)),
-      flat ? null : this.bind(numberField('Height', () => get().height, (v) => patch({ height: v }, `height:${id}`),
-        { min: 0.1, max: 30, step: 0.1, unit: 'm' })),
     );
 
     const outline = isPoint(b.type) ? null : this.blockShapeSection(b);
@@ -259,11 +325,13 @@ export class Inspector {
     );
 
 
-    return h('div', { class: 'panel__body' }, header, general, details, transform, outline, connector, actions);
+    return h('div', { class: 'panel__body' }, header, base, general, details, outline, connector, actions);
   }
 
   private connectorSection(b: Block) {
-    const floors = store.sortedFloors();
+    const blockFloor = store.floor(b.floorId);
+    const containerId = blockFloor && store.map ? (buildingOf(store.map, blockFloor)?.id ?? null) : null;
+    const floors = store.floorsIn(containerId);
     const idx = floors.findIndex((f) => f.id === b.floorId);
     const linked = store.linkedBlocks(b);
     const linkedFloors = new Set(linked.map((x) => x.floorId));
@@ -275,7 +343,7 @@ export class Inspector {
         .sort((a, c) => store.floor(c.floorId)!.level - store.floor(a.floorId)!.level)
         .map((x) => h('li', {},
           h('button', { class: 'link-chip', onclick: () => store.select({ kind: 'block', id: x.id }), title: 'Select linked connector' },
-            icon('link'), h('span', { text: store.floor(x.floorId)!.name }), h('span', { class: 'muted', text: x.label })))))
+            icon('link'), h('span', { text: store.floorTitle(x.floorId) }), h('span', { class: 'muted', text: x.label })))))
       : h('p', { class: 'empty-note', text: 'Not linked yet. Link it to a floor above or below so routes can change floors here.' });
 
     const addBtn = (dir: 1 | -1, floor = dir === 1 ? above : below) =>
@@ -292,7 +360,7 @@ export class Inspector {
       ? (() => {
         const sel = h('select', { class: 'input' },
           h('option', { value: '', text: 'Link to existing…' }),
-          ...candidates.map((x) => h('option', { value: x.id, text: `${store.floor(x.floorId)!.name} · ${x.label || x.type}` }))) as HTMLSelectElement;
+          ...candidates.map((x) => h('option', { value: x.id, text: `${store.floorTitle(x.floorId)} · ${x.label || x.type}` }))) as HTMLSelectElement;
         sel.addEventListener('change', () => sel.value && store.linkConnectors(b.id, sel.value));
         return sel;
       })()
@@ -343,12 +411,6 @@ export class Inspector {
           })),
       ]
       : shape === 'oval' || shape === 'custom' ? [] : [this.bind(cornerField('Corners', 0))];
-    const turn = shape === 'triangle' || shape === 'hexagon'
-      ? h('button', {
-        class: 'btn btn--sm', type: 'button', title: 'Turn a quarter',
-        onclick: () => store.patchBlock(id, { turn: ((get().turn ?? 0) + 1) % 4 }),
-      }, icon('rotate'), 'Turn 90°')
-      : null;
     // Every outline can be trimmed; the switch only has an effect on floors with a smooth outline and trimming on.
     const smooth = !!floor?.shape && floor.shape.kind !== 'grid';
     const canTrim = floorTrims(floor);
@@ -372,7 +434,6 @@ export class Inspector {
       h('div', { class: 'field' }, h('span', { class: 'field__label', text: 'Outline' }), h('div', { class: 'field__control' }, kinds)),
       customNote,
       ...corners,
-      turn ? h('div', { class: 'btn-row' }, turn) : null,
       fit,
       h('p', { class: 'empty-note', text: fitNote }),
     );
@@ -780,18 +841,79 @@ export class Inspector {
       h('p', { class: 'empty-note', text: 'Shows “You are here” at this screen. A newly placed screen needs Update visitor link before its link works.' }));
   }
 
+  // ── Building ─────────────────────────────────────────────
+  private buildingView(id: string) {
+    const get = () => store.building(id)!;
+    const b = get();
+    const floors = store.floorsIn(id);
+    const floorText = `${floors.length} ${floors.length === 1 ? 'floor' : 'floors'}`;
+    const titleEl = h('strong', { text: b.name });
+    this.bound.push({ el: titleEl, refresh: () => { const cur = store.building(id); if (cur) titleEl.textContent = cur.name; } });
+
+    return h('div', { class: 'panel__body' },
+      h('div', { class: 'insp-header' }, icon('building', 'icon icon--lg'),
+        h('div', { class: 'insp-header__text' }, titleEl, h('span', { class: 'muted', text: `Building · ${floorText}` }))),
+      section('Building',
+        this.bind(textField('Name', () => get().name, (v) => store.patchBuilding(id, { name: v }, `bname:${id}`))),
+      ),
+      section('Base',
+        this.bind(pairField('Position',
+          numberField('X', () => get().x, (v) => store.patchBuilding(id, { x: v }, `bx:${id}`), { min: -2000, max: 2000 }),
+          numberField('Y', () => get().y, (v) => store.patchBuilding(id, { y: v }, `by:${id}`), { min: -2000, max: 2000 }))),
+        this.bind(segmented<'0' | '1' | '2' | '3'>('Turn', [
+          { value: '0', label: '0°' },
+          { value: '1', label: '90°' },
+          { value: '2', label: '180°' },
+          { value: '3', label: '270°' },
+        ], () => String(get().turn ?? 0) as '0' | '1' | '2' | '3', (v) => store.patchBuilding(id, { turn: Number(v) }))),
+        this.bind(numberField('Elevation', () => get().elevation ?? 0,
+          (v) => store.patchBuilding(id, { elevation: v }, `belev:${id}`), { min: -50, max: 500, step: 0.5, unit: 'm' })),
+        h('div', { class: 'field' },
+          h('span', { class: 'field__label', text: 'Floors' }),
+          h('div', { class: 'field__control' }, h('span', { class: 'field__text', text: floorText }))),
+      ),
+      h('div', { class: 'insp-actions' },
+        h('button', { class: 'btn', onclick: () => store.focus('building', id) }, icon('focus'), 'Focus', h('kbd', { text: 'F' })),
+        h('button', { class: 'btn', onclick: () => { store.select({ kind: 'building', id }); store.addFloor(); } }, icon('plus'), 'Add floor'),
+        confirmButton('Delete building', `Delete ${b.name} and its ${floorText}?`, () => {
+          if (!store.deleteBuilding(id)) toast('A map needs at least one floor');
+        }),
+      ),
+    );
+  }
+
   // ── Floor ────────────────────────────────────────────────
   private floorView(id: string) {
     const get = () => store.floor(id)!;
     const f = get();
     const count = store.blocksOn(id).length;
+    const defaultH = store.map!.settings.floorHeight;
+    const buildings = store.buildings();
     return h('div', { class: 'panel__body' },
       h('div', { class: 'insp-header' }, icon('layers', 'icon icon--lg'),
         h('div', { class: 'insp-header__text' }, h('strong', { text: f.name }), h('span', { class: 'muted', text: `Floor · ${count} blocks` }))),
       section('Floor',
         this.bind(textField('Name', () => get().name, (v) => store.patchFloor(id, { name: v }, `fname:${id}`))),
+        buildings.length
+          ? this.bind(selectField<string>(
+            'Building',
+            [{ value: '', label: 'Site' }, ...buildings.map((b) => ({ value: b.id, label: b.name }))],
+            () => get().buildingId ?? '',
+            (v) => store.setFloorBuilding(id, v || null),
+          ))
+          : null,
         this.bind(numberField('Level', () => get().level, (v) => store.patchFloor(id, { level: v }, `flevel:${id}`),
           { min: -20, max: 200 })),
+        this.bind(numberField('Storey height', () => get().height ?? store.map!.settings.floorHeight,
+          (v) => store.patchFloor(id, { height: v }, `fheight:${id}`), { min: 1, max: 50, step: 0.5, unit: 'm' })),
+        f.height !== undefined
+          ? h('div', { class: 'field' }, h('span', { class: 'field__label' }),
+            h('div', { class: 'field__control' },
+              h('button', {
+                class: 'btn btn--sm btn--ghost', type: 'button',
+                onclick: () => store.patchFloor(id, { height: undefined }),
+              }, `Use map default (${defaultH} m)`)))
+          : h('p', { class: 'empty-note', text: `Using map default (${defaultH} m).` }),
         this.bind(pairField('Grid size',
           numberField('W', () => get().gridW, (v) => store.patchFloor(id, { gridW: v }, `fw:${id}`), { min: 4, max: 500 }),
           numberField('H', () => get().gridH, (v) => store.patchFloor(id, { gridH: v }, `fh:${id}`), { min: 4, max: 500 }))),
@@ -842,7 +964,7 @@ export class Inspector {
           h('span', { class: 'muted', text: `${map.floors.length} floors · ${rooms} rooms · ${links} floor links` }))),
       section('Map',
         this.bind(textField('Name', () => store.map!.name, (v) => store.update((m) => (m.name = v), { coalesce: 'mapname', structural: false }))),
-        this.bind(numberField('Floor height', () => store.map!.settings.floorHeight,
+        this.bind(numberField('Default storey height', () => store.map!.settings.floorHeight,
           (v) => store.update((m) => (m.settings.floorHeight = v), { coalesce: 'fh' }), { min: 1, max: 50, step: 0.5, unit: 'm' })),
         this.bind(numberField('Cell size', () => store.map!.settings.cellSize,
           (v) => store.update((m) => (m.settings.cellSize = v), { coalesce: 'cs' }), { min: 0.1, max: 100, step: 0.1, unit: 'm' })),

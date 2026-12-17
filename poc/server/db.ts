@@ -131,6 +131,7 @@ export function getMap(id: string): MapData | null {
       id: m.id,
       name: m.name,
       settings: { ...DEFAULT_SETTINGS, ...flat.settings },
+      ...(flat.buildings?.length ? { buildings: flat.buildings } : {}),
       floors: flat.floors.map(storedFloor),
       blocks: flat.blocks.map(storedBlock),
       updatedAt: m.updated_at,
@@ -176,6 +177,8 @@ function storedFloor(f: Floor): Floor {
     id: f.id, name: f.name, level: f.level, gridW: f.gridW, gridH: f.gridH, visible: !!f.visible, onDemand: !!f.onDemand,
     surface: f.surface === 'blocks' ? 'blocks' : 'grid', shape: f.shape ? f.shape : null,
     ...(f.walkwayMinGap ? { walkwayMinGap: f.walkwayMinGap } : {}),
+    ...(f.buildingId ? { buildingId: f.buildingId } : {}),
+    ...(f.height !== undefined ? { height: f.height } : {}),
   };
 }
 

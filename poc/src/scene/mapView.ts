@@ -6,6 +6,7 @@ import { holeRadii, shapeOutline, shapeRadii } from '../core/shape.ts';
 import { blockOutline, isPlainBox, pointInPolygon, polygonArea, trimsTo } from '../core/blockShape.ts';
 import type { FloorShape } from '../core/types.ts';
 import { store } from '../core/store.ts';
+import { buildingOf, floorPlacement, floorsIn } from '../core/buildings.ts';
 import { gapRects, type WalkwayCheck } from '../core/walkways.ts';
 import type { Block, BlockType, Floor } from '../core/types.ts';
 import { isConnector, isPoint, isStartPoint, logoSrc, visitorRole } from '../core/types.ts';
@@ -78,6 +79,8 @@ interface FloorObjects {
   grid: THREE.LineSegments;
   outline: THREE.LineSegments;
   tag: CSS2DObject;
+  /** World → floor-local matrix, shared by clip shaders on this floor. */
+  inv: THREE.Matrix4;
 }
 
 /** Renders the map from the store: one group per floor, one mesh per block. */
@@ -132,11 +135,17 @@ export class MapView {
   }
 
   /** Called every frame: the highlighted place gently brightens and dims. */
-  /** Play: true for a visible floor that isn't the one picked in the floor list. */
+  /** Play: true for another visible floor in the same building (or site) as the focused floor. */
   private isUnfocused(floorId: string) {
     const focus = store.focusFloorId;
-    return store.mode === 'play' && !!focus && floorId !== focus && !!store.floor(focus)?.visible
-      && store.sortedFloors().filter((f) => f.visible).length > 1;
+    if (store.mode !== 'play' || !focus || floorId === focus || !store.map) return false;
+    const focused = store.floor(focus);
+    const target = store.floor(floorId);
+    if (!focused?.visible || !target) return false;
+    const focusContainer = buildingOf(store.map, focused)?.id ?? null;
+    const targetContainer = buildingOf(store.map, target)?.id ?? null;
+    if (focusContainer !== targetContainer) return false;
+    return floorsIn(store.map, focusContainer).filter((f) => f.visible).length > 1;
   }
 
   /** Materials easing towards a new opacity, advanced in tick(). */
@@ -224,6 +233,24 @@ export class MapView {
     return f ? store.floorElevation(f) : 0;
   }
 
+  /** Floor cells (x, y) and height above the floor (h) → world space. */
+  toWorld(floorId: string, x: number, y: number, h = 0): THREE.Vector3 {
+    const f = this.floors.get(floorId);
+    const pt = new THREE.Vector3(x, h, y);
+    if (!f) return pt;
+    f.group.updateWorldMatrix(true, false);
+    return pt.applyMatrix4(f.group.matrixWorld);
+  }
+
+  /** World point → floor-local cell coordinates (fractional). */
+  toFloor(floorId: string, world: THREE.Vector3): { x: number; y: number } {
+    const f = this.floors.get(floorId);
+    if (!f) return { x: world.x, y: world.z };
+    f.group.updateWorldMatrix(true, false);
+    const local = world.clone().applyMatrix4(new THREE.Matrix4().copy(f.group.matrixWorld).invert());
+    return { x: local.x, y: local.z };
+  }
+
   rebuild() {
     for (const obj of [...this.root.children]) if (obj !== this.links) this.root.remove(obj);
     this.disposeAll();
@@ -266,9 +293,14 @@ export class MapView {
   }
 
   private buildFloor(floor: Floor) {
+    const p = floorPlacement(store.map!, floor);
     const group = new THREE.Group();
-    group.position.y = store.floorElevation(floor);
+    group.position.set(p.x, p.elevation, p.y);
+    group.rotation.y = (-p.turn * Math.PI) / 2;
     group.userData.floorId = floor.id;
+    this.root.add(group);
+    group.updateWorldMatrix(true, false);
+    const inv = new THREE.Matrix4().copy(group.matrixWorld).invert();
 
     const shape = floor.shape && floor.shape.kind !== 'grid' ? floor.shape : null;
     const slabGeo = shape ? shapedSlab(shape)
@@ -285,7 +317,7 @@ export class MapView {
       new THREE.LineBasicMaterial({ color: mix(theme.floor, theme.text, 0.16), transparent: true, opacity: 0.55 }),
     );
     grid.position.y = 0.002;
-    if (shape) clipToShape(grid.material as THREE.Material, shape);
+    if (shape) clipToShape(grid.material as THREE.Material, shape, inv);
 
     // "Only under blocks" floors have an irregular edge: outline the grid instead of every slab piece.
     const outline = new THREE.LineSegments(
@@ -303,8 +335,7 @@ export class MapView {
     tag.center.set(0, 0);
 
     group.add(slab, grid, outline, tag);
-    this.root.add(group);
-    this.floors.set(floor.id, { group, slab, grid, outline, tag });
+    this.floors.set(floor.id, { group, slab, grid, outline, tag, inv });
   }
 
   private buildBlock(b: Block) {
@@ -331,7 +362,7 @@ export class MapView {
     }
     // On shaped floors, walkways are trimmed exactly at the outline and the hole (unless switched off: a bridge).
     const fshape = store.floor(b.floorId)?.shape;
-    if (flat && fshape && trimsTo(b, floorData)) clipToShape(mat, fshape);
+    if (flat && fshape && trimsTo(b, floorData)) clipToShape(mat, fshape, floor.inv);
     const mesh = new THREE.Mesh(b.type === 'kiosk' ? KIOSK_BOX : b.type === 'marker' ? MARKER_PIN : shaped?.geometry ?? UNIT_BOX, mat);
     mesh.position.set(b.x, flat ? 0.004 : 0, b.y);
     mesh.scale.set(b.w, b.height, b.h);
@@ -379,8 +410,8 @@ export class MapView {
         .sort((a, b) => store.floor(a.floorId)!.level - store.floor(b.floorId)!.level);
       for (let i = 0; i < sorted.length - 1; i++) {
         const a = sorted[i], b = sorted[i + 1];
-        const pa = new THREE.Vector3(a.x + a.w / 2, this.elevation(a.floorId) + a.height, a.y + a.h / 2);
-        const pb = new THREE.Vector3(b.x + b.w / 2, this.elevation(b.floorId) + 0.02, b.y + b.h / 2);
+        const pa = this.toWorld(a.floorId, a.x + a.w / 2, a.y + a.h / 2, a.height);
+        const pb = this.toWorld(b.floorId, b.x + b.w / 2, b.y + b.h / 2, 0.02);
         const geo = new THREE.BufferGeometry().setFromPoints([pa, pb]);
         const line = new THREE.Line(
           geo,
@@ -504,21 +535,29 @@ export class MapView {
   /** World-space bounds of a block, for camera focus. */
   blockBox(id: string) {
     const mesh = this.blockMeshes.get(id);
-    return mesh ? new THREE.Box3().setFromObject(mesh) : null;
+    if (!mesh) return null;
+    mesh.updateWorldMatrix(true, false);
+    return new THREE.Box3().setFromObject(mesh);
   }
 
+  /** World-space bounds of a floor's grid (accounts for building position, turn and elevation). */
   floorBox(id: string) {
     const f = store.floor(id);
     if (!f) return null;
-    const y = store.floorElevation(f);
-    return new THREE.Box3(new THREE.Vector3(0, y, 0), new THREE.Vector3(f.gridW, y + 1, f.gridH));
+    const box = new THREE.Box3();
+    for (const [x, y] of [[0, 0], [f.gridW, 0], [f.gridW, f.gridH], [0, f.gridH]]) {
+      box.expandByPoint(this.toWorld(id, x, y, 0));
+      box.expandByPoint(this.toWorld(id, x, y, 1));
+    }
+    return box;
   }
 
-  buildingBox() {
+  /** World-space bounds of one building's floors, or of the whole map when no id is given. */
+  buildingBox(buildingId?: string) {
     const box = new THREE.Box3();
-    const floors = store.map?.floors ?? [];
+    const floors = buildingId !== undefined ? store.floorsIn(buildingId) : (store.map?.floors ?? []);
     const shown = floors.filter((f) => f.visible);
-    (shown.length ? shown : floors).forEach((f) => box.union(this.floorBox(f.id)!));
+    (shown.length ? shown : floors).forEach((f) => { const b = this.floorBox(f.id); if (b) box.union(b); });
     return box;
   }
 
@@ -633,10 +672,11 @@ function labelPoint(pts: [number, number][], b: Block): [number, number] {
 }
 
 /** Discards fragments outside the floor shape (same maths as shape.ts), for walkways and grid lines. */
-function clipToShape(mat: THREE.Material, s: FloorShape) {
+function clipToShape(mat: THREE.Material, s: FloorShape, floorInv: THREE.Matrix4) {
   const holeR = holeRadii(s);
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
+      uFloorInv: { value: floorInv },
       uClipC: { value: new THREE.Vector2(s.cx, s.cy) },
       uClipSize: { value: new THREE.Vector2(s.w, s.h) },
       uClipRot: { value: (s.rotation * Math.PI) / 180 },
@@ -647,8 +687,8 @@ function clipToShape(mat: THREE.Material, s: FloorShape) {
       uClipHoleRad: { value: new THREE.Vector4(...holeR) },
     });
     shader.vertexShader = shader.vertexShader
-      .replace('void main() {', 'varying vec2 vClipPlan;\nvoid main() {')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvClipPlan = (modelMatrix * vec4(transformed, 1.0)).xz;');
+      .replace('void main() {', 'uniform mat4 uFloorInv;\nvarying vec2 vClipPlan;\nvoid main() {')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvClipPlan = (uFloorInv * modelMatrix * vec4(transformed, 1.0)).xz;');
     shader.fragmentShader = shader.fragmentShader.replace('void main() {', `
 varying vec2 vClipPlan;
 uniform vec2 uClipC, uClipSize, uClipHole, uClipHoleOff;

@@ -230,7 +230,7 @@ export class PlayPanel {
         const rooms = blocks.filter((b) => isDestination(b)).sort(byLabel);
         const screens = withScreens ? blocks.filter((b) => b.type === 'kiosk').sort(byLabel) : [];
         return rooms.length || screens.length
-          ? h('optgroup', { label: f.name },
+          ? h('optgroup', { label: store.floorTitle(f.id) },
             ...rooms.map((r) => h('option', { value: r.id, text: r.label || 'Room' })),
             ...screens.map((r) => h('option', { value: r.id, text: `${r.label || 'Screen'} (screen)` })))
           : null;
@@ -251,7 +251,7 @@ export class PlayPanel {
     const from = here
       ? h('div', { class: 'route-here' }, icon('pin'),
         h('div', {}, h('strong', { text: 'You are here' }),
-          h('span', { class: 'muted', text: `${here.label.replace(/^You are here · /, '')} · ${store.floor(here.floorId)?.name ?? ''}` })))
+          h('span', { class: 'muted', text: `${here.label.replace(/^You are here · /, '')} · ${store.floorTitle(here.floorId)}` })))
       : h('div', { class: 'route-field' },
         h('span', { class: 'route-field__dot route-field__dot--from' }),
         h('label', { class: 'route-field__label', text: store.readOnly ? 'I am at' : 'From' }),
@@ -630,7 +630,7 @@ export class PlayPanel {
   }
 
   private step(s: RouteStep) {
-    const floorName = (id: string) => store.floor(id)?.name ?? '';
+    const floorName = (id: string) => store.floorTitle(id);
     const focus = (kind: 'block' | 'floor', id: string) => () => store.focus(kind, id);
     switch (s.kind) {
       case 'start':

@@ -1,8 +1,9 @@
 import { api } from './api.ts';
 import { Emitter } from './emitter.ts';
 import type { RouteResult } from './pathfinder.ts';
-import type { Block, BlockGroup, BlockType, Floor, MapData } from './types.ts';
+import type { Block, BlockGroup, BlockType, Building, Floor, MapData } from './types.ts';
 import { TYPE_DEFAULTS, isConnector, isPoint } from './types.ts';
+import { buildingOf, floorElevation as calcFloorElevation, floorsIn as containerFloors, floorWorldRect } from './buildings.ts';
 import { checkWalkways, gapRects, type WalkwayCheck } from './walkways.ts';
 import { unreachablePlaces } from './pathfinder.ts';
 import type { PickableShape } from './blockShape.ts';
@@ -11,14 +12,15 @@ import { ringShops, type RingOptions } from './ring.ts';
 export type Tool = 'hand' | 'move' | 'scale' | 'draw';
 export type Mode = 'edit' | 'play';
 export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error';
-/** One block, several blocks (same floor), a group (acts like its blocks), or a floor. */
+/** One block, several blocks (same floor), a group (acts like its blocks), a floor, or a building. */
 export type Selection =
   | { kind: 'block'; id: string }
   | { kind: 'blocks'; ids: string[] }
   | { kind: 'group'; id: string }
   | { kind: 'floor'; id: string }
+  | { kind: 'building'; id: string }
   | null;
-export type FocusTarget = { kind: 'block' | 'floor'; id: string } | { kind: 'blocks'; ids: string[] };
+export type FocusTarget = { kind: 'block' | 'floor' | 'building'; id: string } | { kind: 'blocks'; ids: string[] };
 
 type Events = {
   map: { structural: boolean };
@@ -77,11 +79,32 @@ const PROP_KEYS = ['color', 'height', 'shape', 'radius', 'turn', 'fit', 'points'
 const DETAIL_KEYS = ['brand', 'description', 'imageId', 'logo', 'photos', 'info', 'url', 'visitor', 'notice'] as const;
 const EMPTY_DETAILS: Partial<Block> = { brand: '', description: '', imageId: null, logo: null, photos: [], info: undefined, url: null, visitor: undefined, notice: undefined };
 
-/** Drops groups that no longer hold any block. */
+/** Groups from the outermost down to `id` (empty when unknown; stops if parents loop). */
+function groupPathIn(groups: BlockGroup[], id: string | null | undefined): BlockGroup[] {
+  const path: BlockGroup[] = [];
+  for (let g = groups.find((x) => x.id === id); g && !path.includes(g); g = groups.find((x) => x.id === g!.parentId)) path.unshift(g);
+  return path;
+}
+
+/** Ids of the group and of every group below it, at any depth. */
+function groupTreeIds(groups: BlockGroup[], id: string): Set<string> {
+  const ids = new Set([id]);
+  const todo = [id];
+  while (todo.length) {
+    const cur = todo.pop()!;
+    for (const g of groups) if (g.parentId === cur && !ids.has(g.id)) { ids.add(g.id); todo.push(g.id); }
+  }
+  return ids;
+}
+
+/** Drops groups with no block under them (directly or through nested groups); clears parents that went. */
 function pruneGroups(m: MapData) {
-  if (!m.settings.groups?.length) return;
-  const used = new Set(m.blocks.map((b) => b.groupId).filter(Boolean));
-  m.settings.groups = m.settings.groups.filter((g) => used.has(g.id));
+  const groups = m.settings.groups;
+  if (!groups?.length) return;
+  const used = new Set<string>();
+  for (const b of m.blocks) if (b.groupId) for (const g of groupPathIn(groups, b.groupId)) used.add(g.id);
+  m.settings.groups = groups.filter((g) => used.has(g.id));
+  for (const g of m.settings.groups) if (g.parentId && !used.has(g.parentId)) g.parentId = null;
 }
 
 const HISTORY_LIMIT = 100;
@@ -136,6 +159,24 @@ class Store extends Emitter<Events> {
   sortedFloors(): Floor[] {
     return [...(this.map?.floors ?? [])].sort((a, b) => a.level - b.level);
   }
+  buildings(): Building[] {
+    return this.map?.buildings ?? [];
+  }
+  building(id: string | null | undefined) {
+    return this.buildings().find((b) => b.id === id) ?? null;
+  }
+  /** Floors in one building (or on the site when null), sorted bottom → top. */
+  floorsIn(buildingId: string | null): Floor[] {
+    return this.map ? containerFloors(this.map, buildingId) : [];
+  }
+  /** Floor name for pickers: plain name when the map has no buildings, else "<Building or Site> · <Floor>". */
+  floorTitle(floorId: string | null): string {
+    const f = this.floor(floorId);
+    if (!f || !this.map) return '';
+    if (!this.buildings().length) return f.name;
+    const b = buildingOf(this.map, f);
+    return `${b ? b.name : 'Site'} · ${f.name}`;
+  }
   floor(id: string | null) {
     return this.map?.floors.find((f) => f.id === id) ?? null;
   }
@@ -171,6 +212,7 @@ class Store extends Emitter<Events> {
   }
   private selectionValid(s: Selection) {
     if (!s) return true;
+    if (s.kind === 'building') return !!this.building(s.id);
     if (s.kind === 'floor') return !!this.floor(s.id);
     if (s.kind === 'group') return !!this.group(s.id) && this.groupBlocks(s.id).length > 0;
     if (s.kind === 'block') return !!this.block(s.id);
@@ -181,7 +223,7 @@ class Store extends Emitter<Events> {
     return this.map.blocks.filter((b) => b.linkId === block.linkId && b.id !== block.id);
   }
   floorElevation(floor: Floor) {
-    return floor.level * (this.map?.settings.floorHeight ?? 4);
+    return this.map ? calcFloorElevation(this.map, floor) : floor.level * 4;
   }
 
   // ── Mutations with history ───────────────────────────────
@@ -266,6 +308,7 @@ class Store extends Emitter<Events> {
   select(sel: Selection) {
     const floorOf = !sel ? null
       : sel.kind === 'floor' ? sel.id
+      : sel.kind === 'building' ? null
       : sel.kind === 'block' ? this.block(sel.id)?.floorId
       : sel.kind === 'group' ? this.group(sel.id)?.floorId
       : this.block(sel.ids[0])?.floorId;
@@ -307,7 +350,9 @@ class Store extends Emitter<Events> {
   }
 
   stepFloor(dir: 1 | -1) {
-    const floors = this.sortedFloors();
+    if (!this.map) return;
+    const active = this.activeFloor();
+    const floors = active ? containerFloors(this.map, buildingOf(this.map, active)?.id ?? null) : this.sortedFloors();
     const i = floors.findIndex((f) => f.id === this.activeFloorId);
     const next = floors[i + dir];
     if (next) this.select({ kind: 'floor', id: next.id });
@@ -370,7 +415,7 @@ class Store extends Emitter<Events> {
     this.emit('publish', id);
   }
 
-  focus(kind: 'block' | 'floor', id: string) {
+  focus(kind: 'block' | 'floor' | 'building', id: string) {
     this.emit('focus', { kind, id });
   }
   focusBlocks(ids: string[]) {
@@ -431,7 +476,8 @@ class Store extends Emitter<Events> {
 
   /**
    * Copies blocks one cell over on their floor. Duplicating a whole group makes a new group
-   * ("Food court 2"); duplicating some members keeps the copies in the same group.
+   * ("Food court 2") next to it, holding every block under the original (nested groups are not
+   * copied); duplicating some members keeps the copies in the same group.
    */
   duplicateBlocks(ids: string[]) {
     const src = ids.map((id) => this.block(id)).filter((b): b is Block => !!b);
@@ -441,7 +487,10 @@ class Store extends Emitter<Events> {
     const dx = x1 < floor.gridW ? 1 : 0, dy = y1 < floor.gridH ? 1 : 0;
     const sel = this.selection;
     const whole = sel?.kind === 'group' ? this.group(sel.id) : null;
-    const group: BlockGroup | null = whole ? { id: uid(), name: this.uniqueGroupName(whole.name), floorId: whole.floorId } : null;
+    const group: BlockGroup | null = whole ? {
+      id: uid(), name: this.uniqueGroupName(whole.name), floorId: whole.floorId,
+      ...(whole.parentId && this.group(whole.parentId) ? { parentId: whole.parentId } : {}),
+    } : null;
     const copies: Block[] = src.map((b) => ({
       ...b, id: uid(), linkId: null, slug: null, x: b.x + dx, y: b.y + dy,
       groupId: group ? group.id : b.groupId ?? null,
@@ -507,7 +556,8 @@ class Store extends Emitter<Events> {
 
   /**
    * Pastes the copied blocks onto the active floor: same place, or one cell over if that place is
-   * where they came from. A copied group comes back as a new group of the same name.
+   * where they came from. A copied group comes back as a new group of the same name, on the floor,
+   * holding every copied block (groups that were nested in it are not kept).
    */
   pasteBlocks(): Block[] {
     const clip = readClip<BlockClip>(CLIP_BLOCK);
@@ -598,8 +648,22 @@ class Store extends Emitter<Events> {
   group(id: string | null | undefined) {
     return this.groups().find((g) => g.id === id) ?? null;
   }
+  /** Groups from the outermost down to this one (empty when unknown). */
+  groupPath(id: string | null | undefined): BlockGroup[] {
+    return groupPathIn(this.groups(), id);
+  }
+  /** Groups sitting directly in this group. */
+  childGroups(id: string): BlockGroup[] {
+    return this.groups().filter((g) => g.parentId === id);
+  }
+  /** Every block under the group, including those in groups nested in it. */
   groupBlocks(id: string) {
-    return this.map?.blocks.filter((b) => b.groupId === id) ?? [];
+    const ids = groupTreeIds(this.groups(), id);
+    return this.map?.blocks.filter((b) => !!b.groupId && ids.has(b.groupId)) ?? [];
+  }
+  /** The outermost group the block sits in (directly or through nested groups), or null. */
+  outermostGroup(blockId: string): BlockGroup | null {
+    return this.groupPath(this.block(blockId)?.groupId)[0] ?? null;
   }
   private uniqueGroupName(base: string) {
     const names = new Set(this.groups().map((g) => g.name));
@@ -609,13 +673,29 @@ class Store extends Emitter<Events> {
     return `${base} ${n}`;
   }
 
-  /** Puts blocks (all on one floor) into a new group and selects it. */
+  /**
+   * Puts blocks (all on one floor) into a new group and selects it. When every block sits in the same
+   * group, the new group goes inside that group; otherwise inside the deepest group that holds every
+   * selected block, or on the floor.
+   */
   groupSelection(ids: string[], name?: string): BlockGroup | null {
-    const blocks = ids.map((id) => this.block(id)).filter((b): b is Block => !!b);
-    if (!blocks.length) return null;
-    const floorId = blocks[0].floorId;
-    const group: BlockGroup = { id: uid(), name: this.uniqueGroupName(name?.trim() || `Group ${this.groups().length + 1}`), floorId };
-    const set = new Set(blocks.filter((b) => b.floorId === floorId).map((b) => b.id));
+    const all = ids.map((id) => this.block(id)).filter((b): b is Block => !!b);
+    if (!all.length) return null;
+    const floorId = all[0].floorId;
+    const blocks = all.filter((b) => b.floorId === floorId);
+    const paths = blocks.map((b) => this.groupPath(b.groupId));
+    let common: BlockGroup | null = null;
+    for (let i = 0; i < paths[0].length; i++) {
+      const g = paths[0][i];
+      if (paths.every((p) => p[i]?.id === g.id)) common = g;
+      else break;
+    }
+    const parentId = common?.id ?? null;
+    const group: BlockGroup = {
+      id: uid(), name: this.uniqueGroupName(name?.trim() || `Group ${this.groups().length + 1}`), floorId,
+      ...(parentId ? { parentId } : {}),
+    };
+    const set = new Set(blocks.map((b) => b.id));
     this.update((m) => {
       (m.settings.groups ??= []).push(group);
       m.blocks.forEach((b) => set.has(b.id) && (b.groupId = group.id));
@@ -625,23 +705,91 @@ class Store extends Emitter<Events> {
     return group;
   }
 
-  /** Dissolves a group; its blocks stay, selected. */
+  /** Dissolves a group: its blocks and child groups move up to its parent (or the floor) and stay selected. */
   ungroup(id: string) {
+    const g = this.group(id);
+    if (!g) return;
+    const parent = this.group(g.parentId)?.id ?? null;
     const ids = this.groupBlocks(id).map((b) => b.id);
     this.update((m) => {
-      m.blocks.forEach((b) => b.groupId === id && (b.groupId = null));
+      m.blocks.forEach((b) => b.groupId === id && (b.groupId = parent));
+      m.settings.groups = (m.settings.groups ?? []).filter((x) => x.id !== id);
+      m.settings.groups.forEach((x) => x.parentId === id && (x.parentId = parent));
       pruneGroups(m);
     });
     this.select(this.selectionFor(ids));
   }
 
-  /** Removes blocks from whatever group they're in. */
+  /** Takes blocks out of their group, into the group around it (or onto the floor). */
   removeFromGroup(ids: string[]) {
     const set = new Set(ids);
     this.update((m) => {
-      m.blocks.forEach((b) => set.has(b.id) && (b.groupId = null));
+      const groups = m.settings.groups ?? [];
+      for (const b of m.blocks) {
+        if (!set.has(b.id) || !b.groupId) continue;
+        const parentId = groups.find((g) => g.id === b.groupId)?.parentId;
+        b.groupId = groups.some((g) => g.id === parentId) ? parentId! : null;
+      }
       pruneGroups(m);
     });
+    if (!this.selectionValid(this.selection)) this.select(null);
+  }
+
+  /**
+   * Moves blocks and groups onto a floor or into a group, as one undo step. Groups take everything
+   * under them along. On another floor x/y stay, clamped to its grid; stairs and escalators whose
+   * linked partner ends up on the same floor are unlinked. Refused (false) when a group would go into
+   * itself or a group below it, or the target group isn't on the target floor.
+   */
+  moveInto(ids: string[], groupIds: string[], target: { floorId: string; groupId: string | null }): boolean {
+    const floor = this.floor(target.floorId);
+    if (!this.map || !floor) return false;
+    if (target.groupId !== null && this.group(target.groupId)?.floorId !== target.floorId) return false;
+    const intoPath = this.groupPath(target.groupId).map((g) => g.id);
+    if (groupIds.some((id) => intoPath.includes(id))) return false;
+
+    // What moves: the groups and every group below them, their blocks, and the given blocks.
+    const ownGroups = new Set(groupIds.filter((id) => this.group(id)));
+    const movedGroups = new Set<string>();
+    for (const id of ownGroups) for (const x of groupTreeIds(this.groups(), id)) movedGroups.add(x);
+    const ownBlocks = new Set(ids.filter((id) => this.block(id)));
+    const movedBlocks = new Set(ownBlocks);
+    for (const b of this.map.blocks) if (b.groupId && movedGroups.has(b.groupId)) movedBlocks.add(b.id);
+    if (!movedBlocks.size && !movedGroups.size) return false;
+
+    this.update((m) => {
+      for (const g of m.settings.groups ?? []) {
+        if (ownGroups.has(g.id)) g.parentId = target.groupId;
+        if (movedGroups.has(g.id)) g.floorId = target.floorId;
+      }
+      for (const b of m.blocks) {
+        if (!movedBlocks.has(b.id)) continue;
+        if (ownBlocks.has(b.id)) b.groupId = target.groupId;
+        if (b.floorId === target.floorId) continue;
+        b.floorId = target.floorId;
+        b.w = Math.min(b.w, floor.gridW);
+        b.h = Math.min(b.h, floor.gridH);
+        b.x = Math.max(0, Math.min(b.x, floor.gridW - b.w));
+        b.y = Math.max(0, Math.min(b.y, floor.gridH - b.h));
+      }
+      // A link between two connectors on the same floor goes nowhere: unlink both (see unlink).
+      const broken = new Set<string>();
+      for (const b of m.blocks) {
+        if (!movedBlocks.has(b.id) || !b.linkId) continue;
+        const mates = m.blocks.filter((o) => o !== b && o.linkId === b.linkId && o.floorId === b.floorId);
+        if (!mates.length) continue;
+        broken.add(b.linkId);
+        b.linkId = null;
+        mates.forEach((o) => (o.linkId = null));
+      }
+      for (const link of broken) {
+        const rest = m.blocks.filter((o) => o.linkId === link);
+        if (rest.length === 1) rest[0].linkId = null;
+      }
+      pruneGroups(m);
+    });
+    if (!this.selectionValid(this.selection)) this.select(null);
+    return true;
   }
 
   renameGroup(id: string, name: string) {
@@ -657,10 +805,10 @@ class Store extends Emitter<Events> {
     });
   }
 
-  /** Editor: blocks in a hidden group or of a type switched off in Show are not drawn or pickable (visitors always see them). */
+  /** Editor: blocks under a hidden group (at any depth) or of a type switched off in Show are not drawn or pickable (visitors always see them). */
   isHiddenInEditor(b: Block) {
     if (this.mode !== 'edit' || this.readOnly) return false;
-    return this.hiddenTypes.has(b.type) || (!!b.groupId && !!this.group(b.groupId)?.hidden);
+    return this.hiddenTypes.has(b.type) || (!!b.groupId && this.groupPath(b.groupId).some((g) => g.hidden));
   }
 
   /** Show filter: hides exactly these types (an empty list shows everything). */
@@ -684,11 +832,13 @@ class Store extends Emitter<Events> {
     this.setHiddenTypes(next);
   }
 
-  /** Creates a copy of a connector on the floor above/below and links the two. */
+  /** Creates a copy of a connector on the floor above/below in the same building (or site) and links the two. */
   addLinkedConnector(id: string, dir: 1 | -1) {
+    if (!this.map) return;
     const src = this.block(id);
-    if (!src) return;
-    const floors = this.sortedFloors();
+    const srcFloor = src ? this.floor(src.floorId) : null;
+    if (!src || !srcFloor) return;
+    const floors = containerFloors(this.map, buildingOf(this.map, srcFloor)?.id ?? null);
     const target = floors[floors.findIndex((f) => f.id === src.floorId) + dir];
     if (!target) return;
     const linkId = src.linkId ?? uid();
@@ -729,25 +879,120 @@ class Store extends Emitter<Events> {
     });
   }
 
+  // ── Buildings ───────────────────────────────────────────
+  /** Adds a building 8 cells to the right of everything on the site, with one ground floor "G", in one update. */
+  addBuilding(): Building | null {
+    if (!this.map) return null;
+    const x = this.map.floors.length
+      ? Math.max(-2000, Math.min(2000, Math.round(Math.max(...this.map.floors.map((f) => floorWorldRect(this.map!, f).x1))) + 8))
+      : 0;
+    const building: Building = {
+      id: uid(),
+      name: `Building ${(this.map.buildings?.length ?? 0) + 1}`,
+      x,
+      y: 0,
+    };
+    const floor: Floor = {
+      id: uid(), name: 'G', level: 0, gridW: 40, gridH: 28, visible: true,
+      buildingId: building.id,
+    };
+    this.update((m) => {
+      (m.buildings ??= []).push(building);
+      m.floors.push(floor);
+    });
+    this.selection = null;
+    this.setActiveFloor(floor.id);
+    this.select({ kind: 'building', id: building.id });
+    return building;
+  }
+
+  patchBuilding(id: string, patch: Partial<Building>, coalesce?: string) {
+    this.update((m) => {
+      const b = m.buildings?.find((x) => x.id === id);
+      if (!b) return;
+      Object.assign(b, patch);
+      if (!b.turn) delete b.turn;
+      if (!b.elevation) delete b.elevation;
+    }, { coalesce });
+  }
+
+  /** Removes a building, its floors, blocks and groups in one update; refused (false) if no floors would remain. */
+  deleteBuilding(id: string): boolean {
+    if (!this.map || !this.building(id)) return false;
+    const gone = new Set(this.map.floors.filter((f) => f.buildingId === id).map((f) => f.id));
+    if (this.map.floors.length - gone.size <= 0) return false;
+    this.update((m) => {
+      m.buildings = (m.buildings ?? []).filter((b) => b.id !== id);
+      if (!m.buildings.length) delete m.buildings;
+      const removed = new Set(m.blocks.filter((b) => gone.has(b.floorId)).map((b) => b.linkId).filter(Boolean));
+      m.floors = m.floors.filter((f) => !gone.has(f.id));
+      m.blocks = m.blocks.filter((b) => !gone.has(b.floorId));
+      removed.forEach((link) => {
+        const rest = m.blocks.filter((b) => b.linkId === link);
+        if (rest.length === 1) rest[0].linkId = null;
+      });
+      if (m.settings.groups?.length) {
+        m.settings.groups = m.settings.groups.filter((g) => !gone.has(g.floorId));
+        if (!m.settings.groups.length) delete m.settings.groups;
+      }
+    });
+    if (!this.selectionValid(this.selection)) this.select(null);
+    if (!this.floor(this.activeFloorId)) this.setActiveFloor(this.sortedFloors()[0]?.id ?? null);
+    return true;
+  }
+
+  /** Moves a floor into a building (or onto the site when null); takes the next free level in the target. */
+  setFloorBuilding(floorId: string, buildingId: string | null) {
+    if (!this.map) return;
+    const floor = this.floor(floorId);
+    if (!floor) return;
+    if (buildingId !== null && !this.building(buildingId)) return;
+    const cur = buildingOf(this.map, floor)?.id ?? null;
+    if (cur === buildingId && (buildingId !== null || floor.buildingId === undefined)) return;
+    const target = containerFloors(this.map, buildingId);
+    const level = target.length ? target[target.length - 1].level + 1 : 0;
+    this.update((m) => {
+      const f = m.floors.find((x) => x.id === floorId);
+      if (!f) return;
+      if (buildingId === null) delete f.buildingId;
+      else f.buildingId = buildingId;
+      f.level = level;
+    });
+  }
+
   addFloor() {
-    const floors = this.sortedFloors();
+    if (!this.map) return;
+    const sel = this.selection;
+    const selFloor = sel?.kind === 'floor' ? this.floor(sel.id) : null;
+    const selBuilding = sel?.kind === 'building' ? this.building(sel.id) : null;
+    const active = this.activeFloor();
+    const containerId = selFloor ? (buildingOf(this.map, selFloor)?.id ?? null)
+      : selBuilding ? selBuilding.id
+      : active ? (buildingOf(this.map, active)?.id ?? null)
+      : null;
+    const floors = containerFloors(this.map, containerId);
     const top = floors[floors.length - 1];
     const level = top ? top.level + 1 : 0;
     const floor: Floor = {
       id: uid(), name: level === 0 ? 'Ground floor' : `Floor ${level + 1}`, level,
       gridW: top?.gridW ?? 40, gridH: top?.gridH ?? 28, visible: true,
+      ...(containerId ? { buildingId: containerId } : {}),
     };
     this.update((m) => m.floors.push(floor));
     this.select({ kind: 'floor', id: floor.id });
   }
 
-  /** Copies a floor and all its blocks to a new floor on top of the building. */
+  /** Copies a floor and all its blocks to a new floor on top of the same building (or the site). */
   duplicateFloor(id: string) {
+    if (!this.map) return;
     const src = this.floor(id);
     if (!src) return;
-    const floors = this.sortedFloors();
+    const containerId = buildingOf(this.map, src)?.id ?? null;
+    const floors = containerFloors(this.map, containerId);
     const level = floors[floors.length - 1].level + 1;
     const floor: Floor = { ...src, id: uid(), name: `${src.name} copy`, level };
+    if (containerId) floor.buildingId = containerId;
+    else delete floor.buildingId;
     const blocks = this.blocksOn(id).map((b) => ({ ...b, id: uid(), floorId: floor.id, linkId: null, slug: null }));
     this.update((m) => {
       m.floors.push(floor);
@@ -766,6 +1011,10 @@ class Store extends Emitter<Events> {
         const rest = m.blocks.filter((b) => b.linkId === link);
         if (rest.length === 1) rest[0].linkId = null;
       });
+      if (m.settings.groups?.length) {
+        m.settings.groups = m.settings.groups.filter((g) => g.floorId !== id);
+        if (!m.settings.groups.length) delete m.settings.groups;
+      }
     });
     this.select(null);
     if (this.activeFloorId === id) this.setActiveFloor(this.sortedFloors()[0]?.id ?? null);
@@ -842,7 +1091,12 @@ class Store extends Emitter<Events> {
   }
 
   patchFloor(id: string, patch: Partial<Floor>, coalesce?: string) {
-    this.update((m) => Object.assign(m.floors.find((f) => f.id === id)!, patch), { coalesce });
+    this.update((m) => {
+      const f = m.floors.find((x) => x.id === id);
+      if (!f) return;
+      Object.assign(f, patch);
+      if (f.height === undefined) delete f.height;
+    }, { coalesce });
   }
 }
 

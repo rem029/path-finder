@@ -1,4 +1,4 @@
-import type { Block, BlockGroup, CameraView, Floor, MapData } from '../src/core/types.ts';
+import type { Block, BlockGroup, Building, CameraView, Floor, MapData } from '../src/core/types.ts';
 import { BLOCK_SHAPE_VALUES, BLOCK_TYPES, DEFAULT_SETTINGS, isConnector, isMediaSrc, MAX_INFO_ROWS, safeUrl, VISITOR_CAMERAS, VISITOR_ROLES } from '../src/core/types.ts';
 import type { InfoRow } from '../src/core/types.ts';
 import type { FloorShape } from '../src/core/types.ts';
@@ -6,6 +6,7 @@ import { slugify } from '../src/core/slug.ts';
 import type { MapTheme } from '../src/core/theme.ts';
 import { BLOCK_STYLES, DEFAULT_THEME, isKnownFont, THEME_MODES, THEME_PRESETS } from '../src/core/theme.ts';
 
+const MAX_BUILDINGS = 20;
 const MAX_FLOORS = 50;
 const MAX_BLOCKS = 5000;
 const MAX_GRID = 500;
@@ -50,6 +51,22 @@ export function parseMap(id: string, body: any): MapData {
     .filter((c: { id: string }, i: number, all: { id: string }[]) => c.id && all.findIndex((o) => o.id === c.id) === i);
   const categoryIds = new Set(categories.map((c: { id: string }) => c.id));
 
+  const buildingIds = new Set<string>();
+  const buildings: Building[] = (Array.isArray(body.buildings) ? body.buildings : []).slice(0, MAX_BUILDINGS)
+    .map((b: any): Building => {
+      const turn = int(b?.turn, 0, 3, 0);
+      const elevation = num(b?.elevation, -50, 500, 0);
+      return {
+        id: str(b?.id, 64),
+        name: str(b?.name, 60).trim() || 'Building',
+        x: int(b?.x, -2000, 2000, 0) || 0,
+        y: int(b?.y, -2000, 2000, 0) || 0,
+        ...(turn ? { turn } : {}),
+        ...(elevation ? { elevation } : {}),
+      };
+    })
+    .filter((b: Building) => b.id && !buildingIds.has(b.id) && buildingIds.add(b.id));
+
   const floors: Floor[] = body.floors.map((f: any) => ({
     id: str(f.id, 64),
     name: str(f.name, 60, 'Floor'),
@@ -57,6 +74,8 @@ export function parseMap(id: string, body: any): MapData {
     gridW: int(f.gridW, 4, MAX_GRID, 40),
     gridH: int(f.gridH, 4, MAX_GRID, 28),
     visible: f.visible !== false,
+    ...(typeof f.buildingId === 'string' && buildingIds.has(f.buildingId) ? { buildingId: f.buildingId } : {}),
+    ...(typeof f.height === 'number' && Number.isFinite(f.height) ? { height: Math.min(50, Math.max(1, f.height)) } : {}),
     onDemand: f.onDemand === true,
     surface: f.surface === 'blocks' ? 'blocks' : 'grid',
     shape: parseShape(f.shape),
@@ -116,15 +135,38 @@ export function parseMap(id: string, body: any): MapData {
     return block;
   });
 
-  // Groups: on a known floor, unique, and only kept while they hold blocks on that same floor.
+  // Groups: on a known floor, unique, and only kept while they hold blocks on that same floor
+  // (directly or through groups inside them).
   const groupIds = new Set<string>();
   const groups: BlockGroup[] = (Array.isArray(s.groups) ? s.groups : []).slice(0, 1000)
-    .map((g: any) => ({ id: str(g?.id, 64), name: str(g?.name, 60).trim() || 'Group', floorId: str(g?.floorId, 64), ...(g?.hidden === true ? { hidden: true } : {}) }))
+    .map((g: any) => ({
+      id: str(g?.id, 64), name: str(g?.name, 60).trim() || 'Group', floorId: str(g?.floorId, 64),
+      ...(g?.hidden === true ? { hidden: true } : {}),
+      ...(typeof g?.parentId === 'string' && g.parentId ? { parentId: str(g.parentId, 64) } : {}),
+    }))
     .filter((g: BlockGroup) => g.id && floorIds.has(g.floorId) && !groupIds.has(g.id) && groupIds.add(g.id));
-  const groupFloor = new Map(groups.map((g) => [g.id, g.floorId]));
-  for (const b of blocks) if (b.groupId && groupFloor.get(b.groupId) !== b.floorId) delete b.groupId;
-  const used = new Set(blocks.map((b) => b.groupId).filter(Boolean));
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  // Parent: another known group on the same floor.
+  for (const g of groups) {
+    if (g.parentId && (g.parentId === g.id || groupById.get(g.parentId)?.floorId !== g.floorId)) delete g.parentId;
+  }
+  // No cycles: a group whose parents lead back to itself goes onto the floor. Groups are fixed one at
+  // a time, so each cycle loses one link and groups hanging below a cycle keep their parent.
+  for (const g of groups) {
+    const seen = new Set<string>();
+    for (let p = groupById.get(g.parentId ?? ''); p && !seen.has(p.id); p = groupById.get(p.parentId ?? '')) {
+      if (p.id === g.id) { delete g.parentId; break; }
+      seen.add(p.id);
+    }
+  }
+  for (const b of blocks) if (b.groupId && groupById.get(b.groupId)?.floorId !== b.floorId) delete b.groupId;
+  // A group is used when a block sits in it or in any group below it.
+  const used = new Set<string>();
+  for (const b of blocks) {
+    for (let g = groupById.get(b.groupId ?? ''); g && !used.has(g.id); g = groupById.get(g.parentId ?? '')) used.add(g.id);
+  }
   const liveGroups = groups.filter((g) => used.has(g.id));
+  for (const g of liveGroups) if (g.parentId && !used.has(g.parentId)) delete g.parentId;
 
   return {
     id,
@@ -138,6 +180,7 @@ export function parseMap(id: string, body: any): MapData {
       ...(theme ? { theme } : {}),
       ...(liveGroups.length ? { groups: liveGroups } : {}),
     },
+    ...(buildings.length ? { buildings } : {}),
     floors,
     blocks,
   };

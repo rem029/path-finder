@@ -319,7 +319,7 @@ export class Toolbar {
           h('span', { class: 'type-dot type-dot--kiosk', style: `--c:${s.color}` }),
           h('span', { class: 'screen-link__name' }, h('span', { text: s.label || 'Screen' }),
             h('code', { text: `/${slugs.get(s.id)}` })),
-          h('span', { class: 'muted', text: store.floor(s.floorId)?.name ?? '' }),
+          h('span', { class: 'muted', text: store.floorTitle(s.floorId) }),
           copy,
           h('a', { class: 'btn btn--icon', href: url, target: '_blank', rel: 'noopener', title: 'Open', 'aria-label': `Open link for ${s.label}` }, icon('external')));
       }));

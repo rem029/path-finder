@@ -127,7 +127,7 @@ export class Palette {
     // Screens and markers are pins: no outline to pick.
     this.shapeGroup.hidden = drawing && isPoint(store.drawType);
     const floor = store.activeFloor();
-    this.floorName.textContent = floor?.name ?? '—';
+    this.floorName.textContent = floor ? store.floorTitle(floor.id) : '—';
 
     const keys = (...parts: (string | [string])[]) =>
       parts.map((p) => (Array.isArray(p) ? h('kbd', { text: p[0] }) : document.createTextNode(p)));
