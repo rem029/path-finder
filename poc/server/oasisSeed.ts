@@ -2,14 +2,15 @@ import { randomUUID } from 'node:crypto';
 import type { Block, BlockType, Category, Floor, MapData } from '../src/core/types.ts';
 import { DEFAULT_SETTINGS, TYPE_DEFAULTS } from '../src/core/types.ts';
 import { maskToRects } from '../src/core/rects.ts';
+import { blockCellFull } from '../src/core/blockShape.ts';
 import { cellTouchesFloor, floorContains } from '../src/core/shape.ts';
 import type { FloorShape } from '../src/core/types.ts';
 
 /**
  * "Demo oasis": an oval mall wrapped around an indoor theme park.
- *   G   park fills the oval; promenade around it; outer concourse with entrances and food
- *   1F  the park's upper level: open oval with a deck along the north side
- *   2F–4F  a ring of stores around the open oval, so the park shows through the hole
+ *   G   the theme park fills the middle; promenade around it; entrances and food in the outer ring
+ *   1F–4F  a ring of curved shops around the open middle, so the park shows through the hole
+ *   (no shops in the middle above G)
  * Layout only; every name is made up.
  */
 const W = 86, H = 68, CX = 43, CY = 34;
@@ -17,8 +18,6 @@ const TILT = (-25 * Math.PI) / 180; // the oval leans up to the right
 const PARK = { a: 30, b: 19 };
 const BALCONY = { a: 34, b: 23 };
 const OUTER = { a: 42, b: 30 };
-/** 1F hole: the park minus a deck along the north edge (local v < -12). */
-const F1_HOLE = { holeW: 52, holeH: 31, holeX: 0, holeY: 3.5 };
 
 /** Oval-local coordinates (u along the long axis, v across) of a cell centre. */
 function local(x: number, y: number) {
@@ -93,19 +92,12 @@ const G_OUTER: [Item, number][] = [
   [['Park gift shop', 'Shops', 6, 5, 4], 320],
   [['West entrance', 'Services', 5, 5, 5], 180],
 ];
-const F1_DECK: [Item, number, number][] = [
-  [['Ropes Course', 'Attractions', 8, 4, 4], -10, -16],
-  [['VR Arena', 'Attractions', 6, 4, 4], 0, -17],
-  [['Kids Zone', 'Attractions', 6, 4, 3.5], 9, -16],
-  [['Snack Deck', 'Restaurants', 4, 3, 3], 17, -12],
-];
-const F1_OUTER: [Item, number][] = [
-  [['Bowling Alley', 'Attractions', 10, 6, 4.5], 120],
-  [['Arcade', 'Attractions', 8, 6, 4.5], 160],
-  [['Party Rooms', 'Services', 6, 5, 4], 200],
-  [['Food Hall', 'Restaurants', 10, 6, 4.5], 300],
-  [['Restrooms', 'Restrooms', 5, 4, 3], 60],
-  [['Baby Care', 'Services', 4, 4, 3], 240],
+/** 1F: family fun around the open middle (w = frontage along the ring). */
+const F1_ITEMS: Item[] = [
+  ['Bowling Alley', 'Attractions', 12, 6, 4.5], ['Snack Deck', 'Restaurants', 5, 3, 3], ['Arcade', 'Attractions', 10, 6, 4.5],
+  ['Restrooms', 'Restrooms', 5, 4, 3], ['Ropes Course', 'Attractions', 10, 4, 4], ['Party Rooms', 'Services', 7, 5, 4],
+  ['VR Arena', 'Attractions', 9, 4, 4], ['Baby Care', 'Services', 5, 4, 3], ['Kids Zone', 'Attractions', 9, 4, 3.5],
+  ['Food Hall', 'Restaurants', 12, 6, 4.5],
 ];
 const STORE_FLOORS: { name: string; items: Item[] }[] = [
   { name: '2F · Fashion', items: [
@@ -131,17 +123,20 @@ const STORE_FLOORS: { name: string; items: Item[] }[] = [
   ] },
 ];
 
+/** Every floor from 1F up: shops in a ring; `gap` is open concourse between neighbours (in frontage units). */
+const RING_FLOORS = [{ name: '1F · Family fun', items: F1_ITEMS, gap: 4 }, ...STORE_FLOORS.map((f) => ({ ...f, gap: 0 }))];
+
 export function demoOasis(): MapData {
   const cats: Category[] = CATS.map((c) => ({ ...c, id: randomUUID() }));
   const catOf = (n: string) => cats.find((c) => c.name === n)!;
   const blocks: Block[] = [];
-  // Smooth outlines: the oval building; 1F has an off-centre hole (leaving a deck on the north side); 2F–4F a donut hole over the park.
+  // Smooth outlines: the oval building; 1F–4F a donut hole over the park.
   const oval = (hole?: Partial<FloorShape>): FloorShape => ({
     kind: 'oval', cx: CX, cy: CY, w: OUTER.a * 2, h: OUTER.b * 2, rotation: (TILT * 180) / Math.PI, radius: 0,
     holeW: 0, holeH: 0, holeX: 0, holeY: 0, ...hole,
   });
-  const shapes = [oval(), oval(F1_HOLE), ...STORE_FLOORS.map(() => oval({ holeW: PARK.a * 2, holeH: PARK.b * 2 }))];
-  const floors: Floor[] = ['G · Theme park', '1F · Theme park', ...STORE_FLOORS.map((f) => f.name)]
+  const shapes = [oval(), ...RING_FLOORS.map(() => oval({ holeW: PARK.a * 2, holeH: PARK.b * 2 }))];
+  const floors: Floor[] = ['G · Theme park', ...RING_FLOORS.map((f) => f.name)]
     .map((name, level) => ({ id: randomUUID(), name, level, gridW: W, gridH: H, visible: true, shape: shapes[level] }));
   let blurbN = 0;
   const add = (floorId: string, type: BlockType, x: number, y: number, w: number, h: number, extra: Partial<Block> = {}) => {
@@ -181,76 +176,133 @@ export function demoOasis(): MapData {
     return { taken, find, mark };
   };
 
-  // Connectors, identical on every floor: they sit in the outer ring, against the promenade.
-  const balconyWalk: Zone = (x, y) => zones.balcony(x, y);
-  const conn = placer(balconyWalk);
-  const onRim = (deg: number, out = 1.12) => {
-    const t = (deg * Math.PI) / 180;
-    return world(BALCONY.a * out * Math.cos(t), BALCONY.b * out * Math.sin(t));
+  // ── The ring ─────────────────────────────────────────────
+  // Shops fill the band between the promenade (BALCONY) and the outer wall (OUTER). Positions along the
+  // ring are arc lengths on the band's middle line, so every shop gets its fair share of frontage.
+  const MID = { a: (BALCONY.a + OUTER.a) / 2, b: (BALCONY.b + OUTER.b) / 2 };
+  const SAMPLES = 2048;
+  const arc: number[] = [0];
+  for (let i = 1; i <= SAMPLES; i++) {
+    const t0 = ((i - 1) / SAMPLES) * Math.PI * 2, t1 = (i / SAMPLES) * Math.PI * 2;
+    arc.push(arc[i - 1] + Math.hypot(MID.a * (Math.cos(t1) - Math.cos(t0)), MID.b * (Math.sin(t1) - Math.sin(t0))));
+  }
+  const RING = arc[SAMPLES];
+  const sAtDeg = (deg: number) => arc[Math.round((((deg % 360) + 360) % 360) / 360 * SAMPLES)];
+  const tAtS = (s: number) => {
+    s = ((s % RING) + RING) % RING;
+    let lo = 0, hi = SAMPLES;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (arc[m] <= s) lo = m; else hi = m; }
+    const f = (s - arc[lo]) / (arc[hi] - arc[lo] || 1);
+    return ((lo + f) / SAMPLES) * Math.PI * 2;
   };
+  const onEllipse = (e: { a: number; b: number }, t: number, k = 1) => world(e.a * k * Math.cos(t), e.b * k * Math.sin(t));
+
+  /** A curved shop: the band between the promenade and the outer wall, from arc length s0 to s1. */
+  const sector = (s0: number, s1: number) => {
+    const n = Math.max(2, Math.ceil((s1 - s0) / 0.8));
+    const inner = Array.from({ length: n + 1 }, (_, i) => onEllipse(BALCONY, tAtS(s0 + ((s1 - s0) * i) / n)));
+    // A touch past the wall: the block is trimmed exactly to the floor outline.
+    const outer = Array.from({ length: n + 1 }, (_, i) => onEllipse(OUTER, tAtS(s1 - ((s1 - s0) * i) / n), 1.03));
+    const pts = [...inner, ...outer];
+    const x0 = Math.max(0, Math.floor(Math.min(...pts.map((p) => p.x)))), y0 = Math.max(0, Math.floor(Math.min(...pts.map((p) => p.y))));
+    const x1 = Math.min(W, Math.ceil(Math.max(...pts.map((p) => p.x)))), y1 = Math.min(H, Math.ceil(Math.max(...pts.map((p) => p.y))));
+    const w = x1 - x0, h = y1 - y0;
+    return {
+      x: x0, y: y0, w, h,
+      extra: { shape: 'custom' as const, points: pts.map((p) => [Math.min(1, Math.max(0, (p.x - x0) / w)), Math.min(1, Math.max(0, (p.y - y0) / h))] as [number, number]) },
+    };
+  };
+
+  // Connectors, identical on every floor, cut into the ring at fixed places.
   const links = [
-    { label: 'North escalator (up)', type: 'escalator' as const, w: 2, h: 3, deg: 262, direction: 'up' as const },
-    { label: 'North escalator (down)', type: 'escalator' as const, w: 2, h: 3, deg: 270, direction: 'down' as const },
-    { label: 'South escalator (up)', type: 'escalator' as const, w: 2, h: 3, deg: 82, direction: 'up' as const },
-    { label: 'South escalator (down)', type: 'escalator' as const, w: 2, h: 3, deg: 90, direction: 'down' as const },
-    { label: 'East lift', type: 'escalator' as const, w: 3, h: 3, deg: 335, direction: 'both' as const, color: '#3fa7a0' },
-    { label: 'West stairs', type: 'stairs' as const, w: 3, h: 3, deg: 165, direction: 'both' as const },
-  ].map((c) => {
-    const p = onRim(c.deg);
-    const spot = conn.find(c.w, c.h, zones.bread, p.x, p.y);
-    if (!spot) throw new Error(`No spot for ${c.label}`);
-    conn.mark(spot[0], spot[1], c.w, c.h);
-    return { ...c, x: spot[0], y: spot[1], linkId: randomUUID() };
+    { label: 'North escalator (up)', type: 'escalator' as const, span: 3, deg: 262, direction: 'up' as const },
+    { label: 'North escalator (down)', type: 'escalator' as const, span: 3, deg: 271, direction: 'down' as const },
+    { label: 'South escalator (up)', type: 'escalator' as const, span: 3, deg: 82, direction: 'up' as const },
+    { label: 'South escalator (down)', type: 'escalator' as const, span: 3, deg: 91, direction: 'down' as const },
+    { label: 'East lift', type: 'escalator' as const, span: 3.5, deg: 335, direction: 'both' as const, color: '#3fa7a0' },
+    { label: 'West stairs', type: 'stairs' as const, span: 3.5, deg: 165, direction: 'both' as const },
+  ].map((c) => ({ ...c, s: sAtDeg(c.deg), linkId: randomUUID() }));
+  /** Free stretches of ring between connectors, as [start, end] arc lengths (end may pass RING). */
+  const slots = links.map((c) => [c.s - c.span / 2, c.s + c.span / 2]).sort((p, q) => p[0] - q[0]);
+  const freeArcs = slots.map((sl, i) => {
+    const next = slots[(i + 1) % slots.length];
+    return [sl[1], next[0] + (i === slots.length - 1 ? RING : 0)] as [number, number];
   });
 
-  const room = (floorId: string, [name, c, , , height, brand]: Item, x: number, y: number, w: number, h: number, i: number) => {
+  const room = (floorId: string, [name, c, , , height, brand]: Item, x: number, y: number, w: number, h: number, i: number, extra: Partial<Block> = {}) => {
     const cat = catOf(c);
     const lines = BLURB[c] ?? [''];
-    add(floorId, 'room', x, y, w, h, {
+    return add(floorId, 'room', x, y, w, h, {
       label: name, categoryId: cat.id, color: shade(cat.color, i), height,
       brand: brand ?? (['Restrooms', 'Services'].includes(c) || /entrance|restroom/i.test(name) ? '' : name),
-      description: lines[blurbN++ % lines.length],
+      description: lines[blurbN++ % lines.length], ...extra,
     });
   };
 
   floors.forEach((floor, fi) => {
-    // Walkways reach every cell that touches the floor (trimmed smoothly at the outline); rooms sit fully on it.
+    // Walkways reach every cell that touches the floor (trimmed smoothly at the outline).
     const onFloor = (x: number, y: number) => [[0.02, 0.02], [0.98, 0.02], [0.02, 0.98], [0.98, 0.98]].every(([a, b]) => floorContains(floor, x + a, y + b));
-    const touches: Zone = (x, y) => cellTouchesFloor(floor, x, y);
-    const deck: Zone = (x, y) => zones.park(x, y) && onFloor(x, y);
-    // Every floor: the whole shape is walkable except where places stand, so edges stay smooth.
-    const walkZone: Zone = touches;
-    zones.bread = (x, y) => inside(x, y, OUTER) && !inside(x, y, BALCONY) && onFloor(x, y);
+    const walkZone: Zone = (x, y) => cellTouchesFloor(floor, x, y);
     const p = placer(walkZone);
-    for (const c of links) {
-      add(floor.id, c.type, c.x, c.y, c.w, c.h, { label: c.label, linkId: c.linkId, direction: c.direction, ...(c.color ? { color: c.color } : {}) });
-      p.mark(c.x, c.y, c.w, c.h);
-    }
-    const put = (it: Item, zone: Zone, tx: number, ty: number, i: number) => {
-      const [, , w, h] = it;
-      const spot = p.find(w, h, zone, tx, ty) ?? p.find(h, w, zone, tx, ty) ?? p.find(Math.max(3, w - 1), Math.max(3, h - 1), zone, tx, ty);
-      if (!spot) return false;
-      const [sw, sh] = p.find(w, h, zone, tx, ty) ? [w, h] : p.find(h, w, zone, tx, ty) ? [h, w] : [Math.max(3, w - 1), Math.max(3, h - 1)];
-      room(floor.id, it, spot[0], spot[1], sw, sh, i);
-      p.mark(spot[0], spot[1], sw, sh);
-      return true;
+    /** Marks the cells a shaped block covers completely as taken (walkway runs on under its curved edge). */
+    const claim = (b: Block) => {
+      const covers = blockCellFull(b, floor);
+      for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) if (covers(x, y)) p.taken[y][x] = true;
     };
-    const rimTarget = (deg: number) => onRim(deg, 1.2);
+    for (const c of links) {
+      const sc = sector(c.s - c.span / 2, c.s + c.span / 2);
+      claim(add(floor.id, c.type, sc.x, sc.y, sc.w, sc.h, { label: c.label, linkId: c.linkId, direction: c.direction, ...sc.extra, ...(c.color ? { color: c.color } : {}) }));
+    }
+    const shop = (it: Item, s0: number, s1: number, i: number) => {
+      const sc = sector(s0, s1);
+      claim(room(floor.id, it, sc.x, sc.y, sc.w, sc.h, i, sc.extra));
+    };
+
     if (fi === 0) {
-      G_PARK.forEach(([it, u, v], i) => { const t = world(u, v); put(it, zones.park, t.x, t.y, i); });
-      G_OUTER.forEach(([it, deg], i) => { const t = onRim(deg, 1.3); put(it, zones.bread, t.x, t.y, i); });
-    } else if (fi === 1) {
-      F1_DECK.forEach(([it, u, v], i) => { const t = world(u, v); put(it, deck, t.x, t.y, i); });
-      F1_OUTER.forEach(([it, deg], i) => { const t = onRim(deg, 1.3); put(it, zones.bread, t.x, t.y, i); });
+      // G: the theme park fills the middle; entrances and food stand in the ring, with open concourse between them.
+      G_PARK.forEach(([it, u, v], i) => {
+        const t = world(u, v);
+        const [, , w, h] = it;
+        const spot = p.find(w, h, (x, y) => zones.park(x, y) && onFloor(x, y), t.x, t.y);
+        if (!spot) return;
+        room(floor.id, it, spot[0], spot[1], w, h, i);
+        p.mark(spot[0], spot[1], w, h);
+      });
+      G_OUTER.forEach(([it, deg], i) => { const s = sAtDeg(deg), span = it[2] * 1.5; shop(it, s - span / 2, s + span / 2, i); });
     } else {
-      const items = STORE_FLOORS[fi - 2].items;
-      items.forEach((it, i) => { const t = rimTarget((i * 360) / items.length + 9); put(it, zones.bread, t.x, t.y, i); });
+      // 1F and up: a continuous ring of shops around the open middle (the park shows through it).
+      const { items, gap } = RING_FLOORS[fi - 1];
+      const total = items.reduce((n, it) => n + it[2] + gap, 0);
+      const free = freeArcs.reduce((n, [a, b]) => n + (b - a), 0);
+      // Each shop goes to the free stretch holding its share of the ring, then each stretch is shared out exactly.
+      const groups: Item[][] = freeArcs.map(() => []);
+      let acc = 0;
+      items.forEach((it) => {
+        const mid = ((acc + (it[2] + gap) / 2) / total) * free;
+        acc += it[2] + gap;
+        let run = 0, k = 0;
+        while (k < freeArcs.length - 1 && run + (freeArcs[k][1] - freeArcs[k][0]) < mid) { run += freeArcs[k][1] - freeArcs[k][0]; k++; }
+        groups[k].push(it);
+      });
+      let n = 0;
+      freeArcs.forEach(([a, b], k) => {
+        const group = groups[k];
+        if (!group.length) return;
+        const weight = group.reduce((m, it) => m + it[2] + gap, 0);
+        const unit = (b - a) / weight;
+        let s = a + (gap * unit) / 2;
+        for (const it of group) {
+          const len = it[2] * unit;
+          shop(it, s, s + len, n++);
+          s += len + gap * unit;
+        }
+      });
     }
     // Walkways: every walkable cell not taken, merged into rectangles.
     const mask = Array.from({ length: H }, (_, y) => Array.from({ length: W }, (_, x) => walkZone(x, y) && !p.taken[y][x]));
     for (const r of maskToRects(mask)) {
       const { u, v } = local(r.x + r.w / 2 - 0.5, r.y + r.h / 2 - 0.5);
-      const label = (u / PARK.a) ** 2 + (v / PARK.b) ** 2 <= 1 ? (fi === 0 ? 'Park plaza' : 'Park deck')
+      const label = (u / PARK.a) ** 2 + (v / PARK.b) ** 2 <= 1 ? 'Park plaza'
         : (u / BALCONY.a) ** 2 + (v / BALCONY.b) ** 2 <= 1 ? 'Promenade' : 'Outer concourse';
       add(floor.id, 'walkway', r.x, r.y, r.w, r.h, { label });
     }

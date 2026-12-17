@@ -26,6 +26,12 @@ export const api = {
     if (!res.ok) throw new Error(body.error ?? 'Upload failed');
     return body.id as string;
   },
+  uploadFont: async (mapId: string, file: File) => {
+    const res = await fetch(`/api/maps/${mapId}/fonts`, { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' } });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error ?? 'Upload failed');
+    return body.id as string;
+  },
   publish: (id: string, slug?: string) => req<PublishInfo>('POST', `/api/maps/${id}/publish`, slug ? { slug } : undefined),
   unpublish: (id: string) => req<void>('DELETE', `/api/maps/${id}/publish`),
   getPublic: (publishId: string) => req<MapData>('GET', `/api/public/${encodeURIComponent(publishId)}`),

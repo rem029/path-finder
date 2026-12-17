@@ -10,6 +10,9 @@ import { h } from './ui/dom.ts';
 import { FloorToggle } from './ui/floorToggle.ts';
 import { bindShortcuts } from './ui/shortcuts.ts';
 import { Toolbar } from './ui/toolbar.ts';
+import { TidyBadge } from './ui/tidyBadge.ts';
+import type { VisitorCamera } from './core/types.ts';
+import { applyTheme, themeOf } from './core/theme.ts';
 import { closeOverlays, layoutMode, restorePanels } from './ui/layout.ts';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -28,11 +31,13 @@ if (store.readOnly) {
   $('viewport').append(where);
 }
 const play = new PlayPanel(store.readOnly ? where : $('inspector'));
-new FloorToggle($('viewport'));
+const floorToggle = new FloorToggle($('viewport'));
 if (store.readOnly) {
   // Keep the building framed beside the panel as it opens, closes or changes size:
   // a bottom sheet on phones and tablets, a left side panel (like a maps app) on wide screens.
-  const wide = window.matchMedia('(min-width: 1024px)');
+  viewport.mountLabels(floorToggle.foot);
+  // Wider than a phone, the panel sits in the bottom-left corner; the building is framed to its right.
+  const wide = window.matchMedia('(min-width: 761px)');
   const sync = () => {
     const side = wide.matches;
     const open = !where.classList.contains('is-collapsed');
@@ -49,11 +54,14 @@ const inspector = store.readOnly ? null : new Inspector($('inspector'));
 if (!store.readOnly) {
   new Hierarchy($('hierarchy'));
   new Palette($('palette'), $('hint'));
+  $('viewport').append(new TidyBadge(viewport.mapView).el);
 } else {
   const coarse = window.matchMedia('(pointer: coarse)').matches;
   $('hint').textContent = coarse
     ? 'Drag to look around · pinch to zoom · tap a place for details'
-    : 'Drag to move · Alt+drag or right-drag to turn · scroll to zoom · click a place for details';
+    : 'Drag to move · right-drag to turn · scroll to zoom · click a place for details';
+  // The hint has done its job once the visitor has moved the map.
+  $('viewport').addEventListener('pointerdown', () => $('hint').classList.add('is-done'), { once: true });
 }
 
 store.on('mode', (mode) => {
@@ -100,13 +108,38 @@ async function loadVisitor(id: string) {
   // "Show only when needed" floors start hidden; the play panel reveals them for a screen or route.
   // The play panel then shows only the floor that matters (see PlayPanel.syncFloors).
   map.floors.forEach((f) => f.onDemand && (f.visible = false));
+  applyTheme(themeOf(map.settings.theme), { ui: true, target: document.body });
   store.load(map);
   store.setMode('play');
   document.title = `${map.name} · Find your way`;
+  const vs = map.settings.visitor ?? { camera: 'free', start: null };
+  setupVisitorCamera(vs.camera);
   viewport.frameAll();
   play.start();
   // start() may have narrowed the visible floors; reframe unless it already focused a screen or a route.
-  if (!store.route?.found && !play.lockedFrom) viewport.frameAll();
+  if (!store.route?.found && !play.lockedFrom) {
+    const startView = vs.start !== null ? map.settings.views[vs.start] : null;
+    if (startView) viewport.cam.setView(startView);
+    else viewport.frameAll();
+  }
+}
+
+/** Applies the camera the editor chose when publishing, and the view buttons it offered. */
+function setupVisitorCamera(camera: VisitorCamera) {
+  viewport.cam.lock = camera;
+  document.body.dataset.camera = camera;
+  if (camera === 'top') viewport.cam.setOrtho(true);
+  viewport.cube.syncLabel();
+  const coarse = window.matchMedia('(pointer: coarse)').matches;
+  if (camera !== 'free') {
+    $('hint').textContent = coarse
+      ? 'Drag to move · pinch to zoom · tap a place for details'
+      : 'Drag to move · scroll to zoom · click a place for details';
+  }
+  const views = (store.map?.settings.views ?? []).filter((v) => v.visitor);
+  if (!views.length) return;
+  $('viewport').append(h('div', { class: 'visitor-views', role: 'group', 'aria-label': 'Views' },
+    ...views.map((v) => h('button', { class: 'chip', onclick: () => { viewport.cam.setView(v); viewport.cube.syncLabel(); } }, v.name))));
 }
 
 window.addEventListener('beforeunload', (e) => {
@@ -128,8 +161,10 @@ window.addEventListener('beforeunload', (e) => {
     }
     $('loading').remove();
   } catch (err) {
-    $('loading').textContent = publishId
-      ? 'This map is not available. The link may be wrong, or the map was unpublished.'
-      : `Could not load the map: ${(err as Error).message}`;
+    $('loading').replaceChildren(h('div', { class: 'load-error' },
+      h('p', { text: publishId
+        ? 'This map isn’t available. The link may be mistyped, or the map was unpublished.'
+        : `Could not load the map: ${(err as Error).message}` }),
+      h('button', { class: 'btn', onclick: () => location.reload() }, 'Try again')));
   }
 })();

@@ -10,17 +10,20 @@ const FACES = [
   { label: 'BACK', normal: new THREE.Vector3(0, 0, -1) },
 ];
 
-function faceTexture(label: string, hover: boolean) {
+type CubeColors = { face: string; edge: string; text: string; hover: string; onHover: string; font: string };
+const EDITOR_COLORS: CubeColors = { face: '#3b3e45', edge: '#5b5f69', text: '#d4d7dd', hover: '#3a6fd8', onHover: '#ffffff', font: 'Inter, system-ui, sans-serif' };
+
+function faceTexture(label: string, hover: boolean, k: CubeColors = EDITOR_COLORS) {
   const c = document.createElement('canvas');
   c.width = c.height = 128;
   const g = c.getContext('2d')!;
-  g.fillStyle = hover ? '#3a6fd8' : '#3b3e45';
+  g.fillStyle = hover ? k.hover : k.face;
   g.fillRect(0, 0, 128, 128);
-  g.strokeStyle = '#5b5f69';
+  g.strokeStyle = k.edge;
   g.lineWidth = 6;
   g.strokeRect(3, 3, 122, 122);
-  g.fillStyle = hover ? '#ffffff' : '#d4d7dd';
-  g.font = '600 22px Inter, system-ui, sans-serif';
+  g.fillStyle = hover ? k.onHover : k.text;
+  g.font = `600 22px ${k.font}`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.fillText(label, 64, 66);
@@ -45,6 +48,8 @@ export class ViewCube {
   onFrame: () => void = () => {};
   onLabels: () => void = () => {};
   readonly labelsBtn = document.createElement('button');
+  /** Editor: the Show filter (block types); hidden on the visitor page. */
+  readonly showBtn = document.createElement('button');
   private cam: CameraController;
 
   constructor(cam: CameraController) {
@@ -78,7 +83,9 @@ export class ViewCube {
     this.labelsBtn.className = 'view-cube__proj';
     this.labelsBtn.textContent = 'Labels';
     this.labelsBtn.addEventListener('click', () => this.onLabels());
-    row.append(this.projBtn, frameBtn, this.labelsBtn);
+    this.showBtn.className = 'view-cube__proj';
+    this.showBtn.textContent = 'Show';
+    row.append(this.projBtn, frameBtn, this.labelsBtn, this.showBtn);
     this.el.appendChild(row);
     this.syncLabel();
 
@@ -89,6 +96,19 @@ export class ViewCube {
       const i = this.pick(e);
       if (i >= 0) cam.snapToAxis(FACES[i].normal);
     });
+  }
+
+  /** Repaints the cube in the colours around it (a map's theme on the visitor page). */
+  retheme() {
+    const s = getComputedStyle(this.el);
+    const v = (name: string, fallback: string) => s.getPropertyValue(name).trim() || fallback;
+    const k: CubeColors = {
+      face: v('--bg-3', EDITOR_COLORS.face), edge: v('--line-strong', EDITOR_COLORS.edge), text: v('--text', EDITOR_COLORS.text),
+      hover: v('--accent', EDITOR_COLORS.hover), onHover: v('--on-accent', EDITOR_COLORS.onHover), font: v('--font', EDITOR_COLORS.font),
+    };
+    this.textures.forEach((t) => { t.normal.dispose(); t.hover.dispose(); });
+    this.textures = FACES.map((f) => ({ normal: faceTexture(f.label, false, k), hover: faceTexture(f.label, true, k) }));
+    this.materials.forEach((m, i) => { m.map = i === this.hovered ? this.textures[i].hover : this.textures[i].normal; m.needsUpdate = true; });
   }
 
   syncLabel() {

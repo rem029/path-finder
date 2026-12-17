@@ -5,7 +5,12 @@ import { demoMall as roundMall } from './mallSeed.ts';
 import { floorContains } from '../src/core/shape.ts';
 import { findRoute } from '../src/core/pathfinder.ts';
 import { demoOasis as oasisLayout } from './oasisSeed.ts';
+import { demoFoodHall as foodHallLayout } from './foodHallSeed.ts';
+import { demoSouq } from './souqSeed.ts';
+import { demoBuildHelpers } from './buildHelpersSeed.ts';
+import { demoRiversideCampus } from './riversideSeed.ts';
 import { applyMedia } from './media.ts';
+import { blockCellTest } from '../src/core/blockShape.ts';
 
 /** Small builder shared by the demos. */
 function builder() {
@@ -31,8 +36,16 @@ function categories(list: { name: string; color: string }[]) {
   return { cats, cat };
 }
 
-/** Every demo: an office, a mall and a theme park. */
-export const demoMaps = () => [demoOffice(), demoMall(), demoThemePark(), demoOasis()].map(applyMedia);
+/** Every demo: an office, a mall, a theme park, the oasis, the food hall, the souq, the build helpers arcade and Riverside Campus. */
+export const demoMaps = () => [demoOffice(), demoMall(), demoThemePark(), demoOasis(), demoFoodHall(), demoSouq(), demoBuildHelpers(), demoRiversideCampus()].map(applyMedia);
+export { demoSouq, demoBuildHelpers, demoRiversideCampus };
+
+/** A food hall whose areas are block groups (plan 01), with a screen on each floor. */
+export function demoFoodHall(): MapData {
+  const map = foodHallLayout();
+  addRandomKiosks(map, 1, (f) => f.name.split(" ")[0]);
+  return map;
+}
 
 /** Oval mall around an indoor theme park (layout only; names are made up). Screens: G-1, 1F-1, 2F-1… */
 export function demoOasis(): MapData {
@@ -97,9 +110,10 @@ export function demoOffice(): MapData {
  */
 export function addRandomKiosks(map: MapData, perFloor = 2, codeOf?: (floor: MapData['floors'][number]) => string): Block[] {
   const added: Block[] = [];
-  const covers = (b: Block, x: number, y: number) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
   for (const floor of map.floors) {
     const blocks = map.blocks.filter((b) => b.floorId === floor.id);
+    const tests = new Map(blocks.map((b) => [b, blockCellTest(b, floor)]));
+    const covers = (b: Block, x: number, y: number) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h && tests.get(b)!(x, y);
     const cells: [number, number][] = [];
     for (const b of blocks.filter((b) => b.type === 'walkway')) {
       for (let y = b.y; y < b.y + b.h; y++) {

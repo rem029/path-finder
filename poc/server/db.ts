@@ -6,6 +6,8 @@ import type { Block, Floor, MapData, MapSummary, PublishInfo } from '../src/core
 import { DEFAULT_SETTINGS } from '../src/core/types.ts';
 import { demoMaps } from './seed.ts';
 import { SLUG_RE, slugify } from '../src/core/slug.ts';
+import { flattenDoc, upgradeMap } from '../src/core/tree.ts';
+import type { MapDoc } from '../src/core/tree.ts';
 
 const DB_PATH = resolve(process.env.DB_PATH ?? 'data/map.db');
 mkdirSync(dirname(DB_PATH), { recursive: true });
@@ -70,8 +72,10 @@ for (const [table, col, def] of [
   ['blocks', 'image_id', 'TEXT'],
   ['blocks', 'logo', 'TEXT'],
   ['blocks', 'photos', 'TEXT'],
+  ['blocks', 'form', 'TEXT'],
   ['floors', 'surface', "TEXT NOT NULL DEFAULT 'grid'"],
   ['floors', 'shape', 'TEXT'],
+  ['floors', 'walkway_min_gap', 'INTEGER NOT NULL DEFAULT 0'],
 ] as const) {
   if (!(db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
@@ -93,6 +97,10 @@ if (!(db.prepare('PRAGMA table_info(floors)').all() as { name: string }[]).some(
 if (!(db.prepare('PRAGMA table_info(blocks)').all() as { name: string }[]).some((c) => c.name === 'category_id')) {
   db.exec('ALTER TABLE blocks ADD COLUMN category_id TEXT');
 }
+// Migration: the whole map as one block tree (plan 03). Maps saved before keep their floors/blocks rows.
+if (!(db.prepare('PRAGMA table_info(maps)').all() as { name: string }[]).some((c) => c.name === 'doc')) {
+  db.exec('ALTER TABLE maps ADD COLUMN doc TEXT');
+}
 
 function tx<T>(fn: () => T): T {
   db.exec('BEGIN');
@@ -113,15 +121,28 @@ export function listMaps(): MapSummary[] {
 }
 
 export function getMap(id: string): MapData | null {
-  const m = db.prepare('SELECT id, name, settings, updated_at FROM maps WHERE id = ?').get(id) as
-    | { id: string; name: string; settings: string; updated_at: string }
+  const m = db.prepare('SELECT id, name, settings, doc, updated_at FROM maps WHERE id = ?').get(id) as
+    | { id: string; name: string; settings: string; doc: string | null; updated_at: string }
     | undefined;
   if (!m) return null;
+  if (m.doc) {
+    const flat = flattenDoc(JSON.parse(m.doc) as MapDoc);
+    return {
+      id: m.id,
+      name: m.name,
+      settings: { ...DEFAULT_SETTINGS, ...flat.settings },
+      ...(flat.buildings?.length ? { buildings: flat.buildings } : {}),
+      floors: flat.floors.map(storedFloor),
+      blocks: flat.blocks.map(storedBlock),
+      updatedAt: m.updated_at,
+    };
+  }
   const floors = db
     .prepare('SELECT * FROM floors WHERE map_id = ? ORDER BY sort')
     .all(id)
     .map((r: any): Floor => ({
       id: r.id, name: r.name, level: r.level, gridW: r.grid_w, gridH: r.grid_h, visible: !!r.visible, onDemand: !!r.on_demand, surface: r.surface === 'blocks' ? 'blocks' : 'grid', shape: r.shape ? JSON.parse(r.shape) : null,
+      ...(r.walkway_min_gap ? { walkwayMinGap: r.walkway_min_gap } : {}),
     }));
   const blocks = db
     .prepare(
@@ -138,6 +159,7 @@ export function getMap(id: string): MapData | null {
       imageId: r.image_id ?? null,
       logo: r.logo ?? null,
       photos: r.photos ? JSON.parse(r.photos) : [],
+      ...(r.form ? JSON.parse(r.form) : {}),
     }));
   return {
     id: m.id,
@@ -149,30 +171,64 @@ export function getMap(id: string): MapData | null {
   };
 }
 
-/** Replaces the whole map (floors and blocks) in one transaction. */
+/** A floor shaped exactly as the floors table gives it back, so the client sees the same either way. */
+function storedFloor(f: Floor): Floor {
+  return {
+    id: f.id, name: f.name, level: f.level, gridW: f.gridW, gridH: f.gridH, visible: !!f.visible, onDemand: !!f.onDemand,
+    surface: f.surface === 'blocks' ? 'blocks' : 'grid', shape: f.shape ? f.shape : null,
+    ...(f.walkwayMinGap ? { walkwayMinGap: f.walkwayMinGap } : {}),
+    ...(f.buildingId ? { buildingId: f.buildingId } : {}),
+    ...(f.height !== undefined ? { height: f.height } : {}),
+    ...(f.walls ? { walls: true } : {}),
+  };
+}
+
+/** A block shaped exactly as the blocks table gives it back (defaults filled in, form fields only when set). */
+function storedBlock(b: Block): Block {
+  const form = formJson(b);
+  return {
+    id: b.id, floorId: b.floorId, type: b.type, x: b.x, y: b.y, w: b.w, h: b.h,
+    height: b.height, color: b.color, label: b.label, linkId: b.linkId ?? null, direction: b.direction,
+    slug: b.slug ?? null,
+    categoryId: b.categoryId ?? null,
+    brand: b.brand ?? '',
+    description: b.description ?? '',
+    imageId: b.imageId ?? null,
+    logo: b.logo ?? null,
+    photos: b.photos?.length ? b.photos : [],
+    ...(form ? JSON.parse(form) : {}),
+  };
+}
+
+/** Block outline settings, stored only when they differ from a plain trimmed rectangle. */
+function formJson(b: Block) {
+  const f: Partial<Block> = {};
+  if (b.shape && b.shape !== 'rect') f.shape = b.shape;
+  if (b.shape === 'custom' && b.points?.length) f.points = b.points.map(([u, v]) => [Math.round(u * 1e4) / 1e4, Math.round(v * 1e4) / 1e4]);
+  if (b.radius?.some((r) => r > 0)) f.radius = b.radius;
+  if (b.turn) f.turn = b.turn;
+  if (b.fit === false) f.fit = false;
+  if (b.groupId) f.groupId = b.groupId;
+  if (b.info?.length) f.info = b.info;
+  if (b.url) f.url = b.url;
+  if (b.visitor) f.visitor = b.visitor;
+  if (b.notice) f.notice = b.notice;
+  if (b.closed) f.closed = true;
+  if (b.walls) f.walls = true;
+  return Object.keys(f).length ? JSON.stringify(f) : null;
+}
+
+/**
+ * Replaces the whole map in one transaction: the block tree goes into maps.doc. Old floors/blocks
+ * rows are left as they are (only read for maps without a doc).
+ */
 export function saveMap(map: MapData): MapData {
   tx(() => {
     db.prepare(
-      `INSERT INTO maps (id, name, settings) VALUES (?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET name = excluded.name, settings = excluded.settings,
+      `INSERT INTO maps (id, name, settings, doc) VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, settings = excluded.settings, doc = excluded.doc,
        updated_at = datetime('now')`,
-    ).run(map.id, map.name, JSON.stringify(map.settings));
-    db.prepare('DELETE FROM floors WHERE map_id = ?').run(map.id);
-    const insFloor = db.prepare(
-      'INSERT INTO floors (id, map_id, name, level, grid_w, grid_h, visible, sort, on_demand, surface, shape) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-    );
-    map.floors.forEach((f, i) =>
-      insFloor.run(f.id, map.id, f.name, f.level, f.gridW, f.gridH, f.visible ? 1 : 0, i, f.onDemand ? 1 : 0, f.surface === 'blocks' ? 'blocks' : 'grid', f.shape ? JSON.stringify(f.shape) : null),
-    );
-    const insBlock = db.prepare(
-      `INSERT INTO blocks (id, floor_id, type, x, y, w, h, height, color, label, link_id, direction, sort, slug, category_id, brand, description, image_id, logo, photos)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    );
-    map.blocks.forEach((b, i) =>
-      insBlock.run(b.id, b.floorId, b.type, b.x, b.y, b.w, b.h, b.height, b.color, b.label,
-        b.linkId, b.direction, i, b.slug ?? null, b.categoryId ?? null, b.brand ?? '', b.description ?? '', b.imageId ?? null,
-        b.logo ?? null, b.photos?.length ? JSON.stringify(b.photos) : null),
-    );
+    ).run(map.id, map.name, JSON.stringify(map.settings), JSON.stringify(upgradeMap(map)));
   });
   return getMap(map.id)!;
 }
@@ -288,6 +344,29 @@ export function saveImage(mapId: string, data: Uint8Array): string {
   if (data.byteLength > MAX_IMAGE_BYTES) throw new HttpError(400, 'Image too large (max 600 KB).');
   const mime = sniffImage(data);
   if (!mime) throw new HttpError(400, 'Use a PNG, JPEG, WebP or GIF image.');
+  const id = randomUUID();
+  db.prepare('INSERT INTO images (id, map_id, mime, data) VALUES (?, ?, ?, ?)').run(id, mapId, mime, data);
+  return id;
+}
+
+// ── Fonts (stored with the images; served the same way) ────
+export const MAX_FONT_BYTES = 1536 * 1024;
+
+/** Detects WOFF2, WOFF, TrueType and OpenType fonts by their signature. */
+export function sniffFont(buf: Uint8Array): string | null {
+  const tag = String.fromCharCode(...buf.slice(0, 4));
+  if (tag === 'wOF2') return 'font/woff2';
+  if (tag === 'wOFF') return 'font/woff';
+  if (tag === 'OTTO') return 'font/otf';
+  if (tag === 'true' || (buf[0] === 0 && buf[1] === 1 && buf[2] === 0 && buf[3] === 0)) return 'font/ttf';
+  return null;
+}
+
+export function saveFont(mapId: string, data: Uint8Array): string {
+  if (!getMap(mapId)) throw new HttpError(404, 'Map not found');
+  if (data.byteLength > MAX_FONT_BYTES) throw new HttpError(400, 'Font too large (max 1.5 MB). WOFF2 files are smallest.');
+  const mime = sniffFont(data);
+  if (!mime) throw new HttpError(400, 'Use a WOFF2, WOFF, TTF or OTF font file.');
   const id = randomUUID();
   db.prepare('INSERT INTO images (id, map_id, mime, data) VALUES (?, ?, ?, ?)').run(id, mapId, mime, data);
   return id;
