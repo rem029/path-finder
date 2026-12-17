@@ -24,6 +24,21 @@ part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host cont
 - Commit only when asked. Branch off `main` first; `main` changes reach GitHub through PRs.
 - Demo content is made up: no real brands, people or places, and no recreations of existing products.
 
+## Who builds: agy builds, Claude plans, reviews and tests
+- **agy is the builder.** Claude writes the plan, splits it into small self-contained tasks and hands each
+  one to `mcp__agy-bridge__delegate` (`cwd` = this repo, a complete prompt with the files, the exact change
+  and the rules from this file that apply). Use `follow_up` with the session_id for fixes. Claude does not
+  write the feature code itself, apart from small fixes found in review.
+- **Claude checks every agy output; never trust it unchecked:** read `git diff`, check it against the plan
+  and these rules (KISS, security, add-only migrations, one `store.update` per change), run
+  `npm run typecheck` / `npm run build` and a real check in the app (public URL). Send problems back via
+  `follow_up`. Report a task as done only after it passes.
+- **Models: top models first, Gemini when they run out.** Pass `model` explicitly: `claude-opus-5-5-high`,
+  then `claude-sonnet-5-5-high`, then `gemini-4-neon-high` → `gemini-4-hydrogen-high` →
+  `gemini-4-carbon-high`. Move to the next on quota or rate-limit errors (`agy models` lists them). Say in
+  the reply which model built each task.
+- Never send `.env`, `data/*.db*`, `public/media/` or other secrets to agy. Git stays with Claude.
+
 ## Security (this server is public)
 - The dev server listens on `0.0.0.0:3025` → https://c.app.rem029.com. Anything it serves is public.
 - The editor has no login yet: never put secrets, debug endpoints or admin-only data in it.
