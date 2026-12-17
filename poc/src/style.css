@@ -932,3 +932,35 @@ body.is-visitor .floor-toggle { top: 196px; transform: none; max-height: calc(10
 
 /* Marker: a pin, not a block */
 .block-btn__swatch--marker, .type-dot--marker { border-radius: 50% 50% 50% 0; transform: rotate(-45deg) scale(0.85); }
+
+/* Floor list: the floor the visitor is on ("you are here") */
+.floor-toggle__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.floor-toggle__here { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: #3fbf7f; color: #fff; margin-left: auto; }
+.floor-toggle__here .icon { width: 11px; height: 11px; }
+.floor-toggle__row.is-here { box-shadow: inset 2px 0 0 #3fbf7f; }
+.floor-toggle__row.is-here .floor-toggle__name { font-weight: 600; }
+
+/* End directions */
+.where__end { flex: none; gap: 4px; color: var(--text); border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+.where__end:hover { background: color-mix(in srgb, var(--danger) 18%, transparent); }
+.where__end .icon { color: var(--danger); }
+.route-clear { align-self: flex-start; margin-top: 4px; }
+@media (pointer: coarse) { .where__end { height: 36px; padding: 0 12px; } }
+
+/* Visitors: views the editor offered, beside the view cube */
+.visitor-views { position: absolute; z-index: 5; top: 10px; right: 124px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: calc(100% - 140px); }
+.visitor-views .chip { box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3); background: color-mix(in srgb, var(--bg-1) 92%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+/* Fixed-angle and top-down maps: no cube to turn the view, no projection switch */
+body[data-camera="angle"] .view-cube canvas, body[data-camera="top"] .view-cube canvas,
+body[data-camera="angle"] .view-cube__proj:first-child, body[data-camera="top"] .view-cube__proj:first-child { display: none !important; }
+body[data-camera="angle"] .visitor-views, body[data-camera="top"] .visitor-views { right: 112px; }
+@media (min-width: 1024px) { body.is-visitor .where:not(.is-collapsed) ~ .visitor-views { max-width: calc(100% - 560px); } }
+@media (max-width: 760px) { .visitor-views { top: auto; bottom: calc(var(--sheet-inset, 0px) + 12px); left: 8px; right: 8px; max-width: none; justify-content: flex-start; flex-wrap: nowrap; overflow-x: auto; } }
+
+/* Publish: visitor camera and views */
+.publish-views { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.publish-views .seg__btn { height: 28px; }
+.publish-views__list { display: flex; flex-direction: column; gap: 2px; max-height: 140px; overflow-y: auto; }
+.publish-views__item { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 4px 2px; cursor: pointer; }
+.publish-views__item input { accent-color: var(--accent); }
+.publish-views__start { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text-2); }

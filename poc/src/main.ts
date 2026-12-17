@@ -10,6 +10,7 @@ import { h } from './ui/dom.ts';
 import { FloorToggle } from './ui/floorToggle.ts';
 import { bindShortcuts } from './ui/shortcuts.ts';
 import { Toolbar } from './ui/toolbar.ts';
+import type { VisitorCamera } from './core/types.ts';
 import { closeOverlays, layoutMode, restorePanels } from './ui/layout.ts';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -103,10 +104,34 @@ async function loadVisitor(id: string) {
   store.load(map);
   store.setMode('play');
   document.title = `${map.name} · Find your way`;
+  const vs = map.settings.visitor ?? { camera: 'free', start: null };
+  setupVisitorCamera(vs.camera);
   viewport.frameAll();
   play.start();
   // start() may have narrowed the visible floors; reframe unless it already focused a screen or a route.
-  if (!store.route?.found && !play.lockedFrom) viewport.frameAll();
+  if (!store.route?.found && !play.lockedFrom) {
+    const startView = vs.start !== null ? map.settings.views[vs.start] : null;
+    if (startView) viewport.cam.setView(startView);
+    else viewport.frameAll();
+  }
+}
+
+/** Applies the camera the editor chose when publishing, and the view buttons it offered. */
+function setupVisitorCamera(camera: VisitorCamera) {
+  viewport.cam.lock = camera;
+  document.body.dataset.camera = camera;
+  if (camera === 'top') viewport.cam.setOrtho(true);
+  viewport.cube.syncLabel();
+  const coarse = window.matchMedia('(pointer: coarse)').matches;
+  if (camera !== 'free') {
+    $('hint').textContent = coarse
+      ? 'Drag to move · pinch to zoom · tap a place for details'
+      : 'Drag to move · scroll to zoom · click a place for details';
+  }
+  const views = (store.map?.settings.views ?? []).filter((v) => v.visitor);
+  if (!views.length) return;
+  $('viewport').append(h('div', { class: 'visitor-views', role: 'group', 'aria-label': 'Views' },
+    ...views.map((v) => h('button', { class: 'chip', onclick: () => { viewport.cam.setView(v); viewport.cube.syncLabel(); } }, v.name))));
 }
 
 window.addEventListener('beforeunload', (e) => {

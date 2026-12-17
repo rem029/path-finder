@@ -187,6 +187,7 @@ export class PlayPanel {
 
   render() {
     if (store.mode !== 'play') return;
+    store.setHere(this.fromId);
     if (store.readOnly) return this.renderVisitor();
     const route = store.route;
     const here = this.lockedFrom ? store.block(this.lockedFrom) : null;
@@ -224,6 +225,9 @@ export class PlayPanel {
         !route ? h('p', { class: 'empty-note', text: here ? 'Choose where you want to go, in the list or by tapping a room.' : this.fromId ? 'Now pick a destination, in the list or by clicking a room.' : 'Pick two rooms in the lists, or click them in the scene.' }) : null,
         route && !route.found ? h('div', { class: 'callout callout--warn' }, icon('alert'), h('p', { text: route.reason ?? 'No route found.' })) : null,
         route?.found ? this.result() : null,
+        this.toId || (this.fromId && !here)
+          ? h('button', { class: 'btn route-clear', onclick: () => { this.toId = null; if (!here) this.fromId = null; this.compute(); } }, icon('x'), route?.found ? 'End route' : 'Clear')
+          : null,
       ),
     );
   }
@@ -262,7 +266,7 @@ export class PlayPanel {
         dest ? h('span', { class: 'where__dot', style: `--c:${this.colorOf(dest)}` }) : icon('search'),
         h('div', {}, h('strong', { text: title }), h('span', { class: 'muted', text: sub }))),
       dest
-        ? h('button', { class: 'btn btn--icon btn--ghost', title: 'Change destination', 'aria-label': 'Change destination', onclick: () => this.clearDest() }, icon('swap'))
+        ? h('button', { class: 'btn btn--sm where__end', title: 'End directions', onclick: () => this.clearDest() }, icon('x'), 'End')
         : null,
       h('button', {
         class: 'btn btn--icon btn--ghost where__chev', 'aria-label': this.collapsed ? 'Show panel' : 'Hide panel',

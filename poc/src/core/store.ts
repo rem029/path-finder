@@ -22,6 +22,7 @@ type Events = {
   history: void;
   focus: { kind: 'block' | 'floor'; id: string };
   publish: string | null;
+  here: string | null;
 };
 
 const HISTORY_LIMIT = 100;
@@ -217,6 +218,14 @@ class Store extends Emitter<Events> {
     if (mode === 'play') this.select(null);
     else this.setRoute(null);
     this.emit('mode', mode);
+  }
+
+  /** Play mode: the block the visitor starts from ("you are here"), if any. */
+  hereId: string | null = null;
+  setHere(id: string | null) {
+    if (id === this.hereId) return;
+    this.hereId = id;
+    this.emit("here", id);
   }
 
   setRoute(route: RouteResult | null) {

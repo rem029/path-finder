@@ -1,6 +1,6 @@
 import { api } from '../core/api.ts';
 import { store, type Tool } from '../core/store.ts';
-import type { MapSummary, PublishInfo } from '../core/types.ts';
+import type { MapSummary, PublishInfo, VisitorCamera, VisitorSettings } from '../core/types.ts';
 import { visitorUrl } from '../core/types.ts';
 import { slugMap, slugify } from '../core/slug.ts';
 import type { Viewport } from '../scene/viewport.ts';
@@ -35,6 +35,8 @@ export class Toolbar {
   private publishBtn!: HTMLButtonElement;
   private publishInfo: PublishInfo | null = null;
   private publishError = '';
+  /** Visitor view settings changed since the last publish (the server only sees it after the autosave). */
+  private viewsChanged = false;
 
   constructor(el: HTMLElement, vp: Viewport, loadMap: (id: string) => Promise<void>) {
     this.el = el;
@@ -178,6 +180,7 @@ export class Toolbar {
     try {
       if (store.saveStatus !== 'saved') await store.save();
       await fn();
+      this.viewsChanged = false;
     } catch (err) {
       this.publishError = (err as Error).message;
     } finally {
@@ -198,12 +201,13 @@ export class Toolbar {
         h('div', { class: 'publish' },
           h('h3', { class: 'publish__title', text: 'Publish for visitors' }),
           h('p', { class: 'publish__text', text: 'Creates a link to a read-only copy of this map. Visitors pick where they are and where they want to go; they cannot edit anything.' }),
+          this.visitorViews(),
           h('button', { class: 'btn btn--primary', onclick: () => this.runPublish(() => api.publish(map.id)) }, icon('globe'), 'Publish map')),
       );
       return;
     }
     const url = visitorUrl(location.origin, info.publishId);
-    const stale = !!info.publishedAt && info.mapUpdatedAt > info.publishedAt;
+    const stale = this.viewsChanged || (!!info.publishedAt && info.mapUpdatedAt > info.publishedAt);
     // The link name is editable; renaming breaks the old link, so it needs an explicit click.
     const field = h('input', {
       class: 'input publish__slug', value: info.publishId, 'aria-label': 'Link name', spellcheck: false,
@@ -240,11 +244,55 @@ export class Toolbar {
         stale
           ? h('div', { class: 'publish__stale' }, icon('alert'), h('span', { text: 'You changed the map after publishing. Visitors still see the old version.' }))
           : h('p', { class: 'publish__text', text: 'Visitors see this map as it was when you published it. Keep editing freely, then update the link.' }),
+        this.visitorViews(),
         this.screenLinks(info.publishId),
         h('div', { class: 'publish__actions' },
           h('button', { class: `btn ${stale ? 'btn--primary' : ''}`, onclick: () => this.runPublish(() => api.publish(map.id)) }, icon('cloud'), 'Update visitor link'),
           confirmButton('Unpublish', 'The visitor link will stop working.', () => this.runPublish(() => api.unpublish(map.id))))),
     );
+  }
+
+  /** What visitors can do with the camera, which saved views they get as buttons, and where they start. */
+  private visitorViews() {
+    const map = store.map!;
+    const vs: VisitorSettings = map.settings.visitor ?? { camera: 'free', start: null };
+    const set = (fn: (s: VisitorSettings, m: typeof map) => void) => {
+      store.update((m) => {
+        m.settings.visitor = { ...(m.settings.visitor ?? { camera: 'free', start: null }) };
+        fn(m.settings.visitor, m);
+        const st = m.settings.visitor.start;
+        if (st !== null && !m.settings.views[st]?.visitor) m.settings.visitor.start = null;
+      });
+      this.viewsChanged = true;
+      this.renderPublishMenu();
+    };
+    const cams: [VisitorCamera, string, string][] = [
+      ['free', '3D', 'Visitors can turn and tilt the map.'],
+      ['angle', 'Fixed angle', 'Visitors can move and zoom; the angle stays as you set it.'],
+      ['top', '2D plan', 'A flat top-down map. Visitors can move and zoom.'],
+    ];
+    const views = map.settings.views;
+    const startOptions = [h('option', { value: '', text: 'Whole building', selected: vs.start === null }),
+      ...views.map((v, i) => v.visitor ? h('option', { value: String(i), text: v.name, selected: vs.start === i }) : null)];
+    const start = h('select', {
+      class: 'input', 'aria-label': 'Visitors open at',
+      onchange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; set((s) => (s.start = v === '' ? null : Number(v))); },
+    }, ...startOptions);
+    return h('div', { class: 'publish-views' },
+      h('div', { class: 'menu__label', text: 'Visitor camera' }),
+      h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Visitor camera' },
+        ...cams.map(([id, label]) => h('button', {
+          class: `seg__btn${vs.camera === id ? ' is-active' : ''}`, role: 'radio', 'aria-checked': String(vs.camera === id), text: label,
+          onclick: () => set((s) => (s.camera = id)),
+        }))),
+      h('p', { class: 'publish__text', text: cams.find((c) => c[0] === vs.camera)![2] }),
+      h('div', { class: 'menu__label', text: 'View buttons for visitors' }),
+      views.length
+        ? h('div', { class: 'publish-views__list' }, ...views.map((v, i) => h('label', { class: 'publish-views__item' },
+          h('input', { type: 'checkbox', checked: !!v.visitor, onchange: (e: Event) => set((_, m) => (m.settings.views[i].visitor = (e.target as HTMLInputElement).checked)) }),
+          h('span', { text: v.name }))))
+        : h('p', { class: 'publish__text', text: 'No saved views yet. Set up the camera, then use View ▸ Save current view; each one can become a button for visitors.' }),
+      h('label', { class: 'publish-views__start' }, h('span', { text: 'Opens at' }), start));
   }
 
   /** One link per on-site screen; each opens the visitor view with that screen as the fixed start. */

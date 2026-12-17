@@ -15,6 +15,7 @@ export class FloorToggle {
     store.on('activeFloor', () => this.render());
     store.on('mode', () => this.render());
     store.on('route', () => this.render());
+    store.on('here', () => this.render());
     this.render();
   }
 
@@ -24,19 +25,21 @@ export class FloorToggle {
     if (this.el.hidden) return;
     const editing = store.mode === 'edit';
     const routeFloors = new Set(store.route?.found ? store.route.points.map((p) => p.floorId) : []);
+    const hereFloor = store.mode === 'play' && store.hereId ? store.block(store.hereId)?.floorId ?? null : null;
     const allShown = floors.every((f) => f.visible);
     this.el.replaceChildren(
       ...floors.map((f) => h('div', {
-        class: `floor-toggle__row${f.visible ? '' : ' is-hidden'}${editing && f.id === store.activeFloorId ? ' is-active' : ''}${routeFloors.has(f.id) ? ' is-route' : ''}`,
+        class: `floor-toggle__row${f.visible ? '' : ' is-hidden'}${editing && f.id === store.activeFloorId ? ' is-active' : ''}${routeFloors.has(f.id) ? ' is-route' : ''}${f.id === hereFloor ? ' is-here' : ''}`,
       },
         h('button', {
-          class: 'floor-toggle__name', text: f.name, title: editing ? `Edit ${f.name}` : `Show ${f.name}`,
+          class: 'floor-toggle__name', title: editing ? `Edit ${f.name}` : f.id === hereFloor ? `You are on ${f.name}` : `Show ${f.name}`,
+          'aria-label': f.id === hereFloor ? `${f.name}, you are here` : undefined,
           onclick: () => {
             if (!f.visible) this.setVisible(f.id, true);
             if (editing) store.setActiveFloor(f.id);
             store.focus('floor', f.id);
           },
-        }),
+        }, h('span', { class: 'floor-toggle__label', text: f.name }), f.id === hereFloor ? h('span', { class: 'floor-toggle__here', 'aria-hidden': 'true' }, icon('pin')) : null),
         h('button', {
           class: 'floor-toggle__eye', 'aria-pressed': String(f.visible),
           title: f.visible ? `Hide ${f.name}` : `Show ${f.name}`, 'aria-label': f.visible ? `Hide ${f.name}` : `Show ${f.name}`,

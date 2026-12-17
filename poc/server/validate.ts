@@ -1,5 +1,5 @@
 import type { Block, CameraView, Floor, MapData } from '../src/core/types.ts';
-import { BLOCK_TYPES, DEFAULT_SETTINGS, isMediaSrc } from '../src/core/types.ts';
+import { BLOCK_TYPES, DEFAULT_SETTINGS, isMediaSrc, VISITOR_CAMERAS } from '../src/core/types.ts';
 import type { FloorShape } from '../src/core/types.ts';
 import { slugify } from '../src/core/slug.ts';
 
@@ -34,7 +34,11 @@ export function parseMap(id: string, body: any): MapData {
     position: vec3(v?.position),
     target: vec3(v?.target),
     ortho: !!v?.ortho,
+    visitor: !!v?.visitor,
   }));
+  const vs = s.visitor ?? {};
+  const startIdx = Number.isInteger(vs.start) && vs.start >= 0 && vs.start < views.length && views[vs.start].visitor ? vs.start : null;
+  const visitor = { camera: VISITOR_CAMERAS.includes(vs.camera) ? vs.camera : 'free', start: startIdx } as const;
 
   const categories = (Array.isArray(s.categories) ? s.categories : []).slice(0, 40)
     .map((c: any) => ({ id: str(c?.id, 64), name: str(c?.name, 40, 'Category').trim() || 'Category', color: color(c?.color) }))
@@ -95,6 +99,7 @@ export function parseMap(id: string, body: any): MapData {
       cellSize: num(s.cellSize, 0.1, 100, DEFAULT_SETTINGS.cellSize),
       views,
       categories,
+      visitor,
     },
     floors,
     blocks,

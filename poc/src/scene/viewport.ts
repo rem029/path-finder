@@ -128,9 +128,12 @@ export class Viewport {
     const halfH = Math.atan(Math.tan(halfV) * this.cam.persp.aspect);
     const fit = (Math.max(size.x, size.z) * 0.5) / Math.tan(Math.min(halfV, halfH)) * 1.08 + size.y;
     const distance = Math.min(Math.max(size.x, size.z) * 1.25 + size.y, fit);
-    if (animate) this.cam.animateTo({ pivot: center, distance, yaw: 0.55, pitch: -0.8 });
+    // Visitors on a fixed angle keep it; a top-down plan faces north.
+    const yaw = this.cam.lock === 'angle' ? this.cam.yaw : this.cam.lock === 'top' ? 0 : 0.55;
+    const pitch = this.cam.lock === 'angle' ? this.cam.pitch : -0.8;
+    if (animate) this.cam.animateTo({ pivot: center, distance, yaw, pitch });
     else {
-      Object.assign(this.cam, { yaw: 0.55, pitch: -0.8, distance });
+      Object.assign(this.cam, { yaw, pitch, distance });
       this.cam.pivot.copy(center);
       this.cam.apply();
     }

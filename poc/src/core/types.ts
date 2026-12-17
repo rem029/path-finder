@@ -121,6 +121,18 @@ export interface CameraView {
   position: [number, number, number];
   target: [number, number, number];
   ortho: boolean;
+  /** Offered to visitors as a view button on the published map. */
+  visitor?: boolean;
+}
+
+/** How visitors may move the camera: freely in 3D, pan and zoom at a fixed angle, or a flat top-down plan. */
+export type VisitorCamera = 'free' | 'angle' | 'top';
+export const VISITOR_CAMERAS: VisitorCamera[] = ['free', 'angle', 'top'];
+
+export interface VisitorSettings {
+  camera: VisitorCamera;
+  /** Index into views of the view visitors open at; null frames the whole building. */
+  start: number | null;
 }
 
 export interface MapSettings {
@@ -128,6 +140,7 @@ export interface MapSettings {
   cellSize: number;
   views: CameraView[];
   categories: Category[];
+  visitor?: VisitorSettings;
 }
 
 export interface MapData {

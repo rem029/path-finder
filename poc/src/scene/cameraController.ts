@@ -47,6 +47,8 @@ export class CameraController {
   touchOrbit = () => true;
   /** Whether a plain left-drag may pan. False while drawing or grabbing a gizmo handle. */
   mousePan = () => true;
+  /** Visitors: free 3D, a fixed angle (pan and zoom only), or a flat top-down plan. */
+  lock: 'free' | 'angle' | 'top' = 'free';
   /** Called when a second finger lands, so tools can abandon a one-finger action. */
   onMultiTouch: () => void = () => {};
 
@@ -115,6 +117,7 @@ export class CameraController {
   }
 
   apply() {
+    if (this.lock === 'top') this.pitch = -PITCH_LIMIT;
     const pos = this.position();
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ'));
     for (const cam of [this.persp, this.ortho]) {
@@ -159,6 +162,7 @@ export class CameraController {
 
   /** Snaps the view to look along -normal (view-cube faces). */
   snapToAxis(normal: THREE.Vector3) {
+    if (this.lock !== 'free') return;
     if (Math.abs(normal.y) > 0.5) {
       this.animateTo({ pitch: normal.y > 0 ? -PITCH_LIMIT : PITCH_LIMIT, yaw: 0 });
     } else {
@@ -181,7 +185,7 @@ export class CameraController {
     const dir = pivot.clone().sub(pos);
     const distance = Math.max(0.5, dir.length());
     dir.normalize();
-    this.isOrtho = v.ortho;
+    this.isOrtho = this.lock === 'top' || v.ortho;
     this.animateTo({ pivot, distance, yaw: Math.atan2(-dir.x, -dir.z), pitch: Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1)) });
   }
 
@@ -239,6 +243,7 @@ export class CameraController {
     }
     this.anim = null;
     this.drag = e.button === 2 ? (e.altKey ? 'pan' : 'look') : e.button === 1 ? 'pan' : e.altKey ? 'orbit' : 'pan';
+    if (this.lock !== 'free') this.drag = 'pan';
     this.last.set(e.clientX, e.clientY);
     this.dom.setPointerCapture(e.pointerId);
     this.dom.dataset.cameraDrag = this.drag;
@@ -319,7 +324,7 @@ export class CameraController {
       this.panBy(m.cx - g.cx, m.cy - g.cy);
       let twist = m.angle - g.angle;
       twist = Math.atan2(Math.sin(twist), Math.cos(twist));
-      this.yaw += twist;
+      if (this.lock === 'free') this.yaw += twist;
       this.gesture = m;
       this.apply();
       this.zoomAt(m.cx, m.cy, g.dist / m.dist);
@@ -329,8 +334,8 @@ export class CameraController {
     if (!this.enabled()) return;
     if (this.touchMode === 'pending') {
       if (Math.hypot(e.clientX - this.touchStart.x, e.clientY - this.touchStart.y) < 8) return;
-      this.touchMode = 'orbit';
-      this.dom.dataset.cameraDrag = 'orbit';
+      this.touchMode = this.lock === 'free' ? 'orbit' : 'pan';
+      this.dom.dataset.cameraDrag = this.touchMode;
     }
     const dx = e.clientX - this.last.x;
     const dy = e.clientY - this.last.y;
