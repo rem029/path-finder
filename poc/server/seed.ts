@@ -5,6 +5,7 @@ import { demoMall as roundMall } from './mallSeed.ts';
 import { floorContains } from '../src/core/shape.ts';
 import { findRoute } from '../src/core/pathfinder.ts';
 import { demoOasis as oasisLayout } from './oasisSeed.ts';
+import { applyMedia } from './media.ts';
 
 /** Small builder shared by the demos. */
 function builder() {
@@ -31,7 +32,7 @@ function categories(list: { name: string; color: string }[]) {
 }
 
 /** Every demo: an office, a mall and a theme park. */
-export const demoMaps = () => [demoOffice(), demoMall(), demoThemePark(), demoOasis()];
+export const demoMaps = () => [demoOffice(), demoMall(), demoThemePark(), demoOasis()].map(applyMedia);
 
 /** Oval mall around an indoor theme park (layout only; names are made up). Screens: G-1, 1F-1, 2F-1… */
 export function demoOasis(): MapData {

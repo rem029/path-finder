@@ -30,13 +30,19 @@ if (store.readOnly) {
 const play = new PlayPanel(store.readOnly ? where : $('inspector'));
 new FloorToggle($('viewport'));
 if (store.readOnly) {
-  // Keep the building framed above the sheet as it opens, closes or changes height.
+  // Keep the building framed beside the panel as it opens, closes or changes size:
+  // a bottom sheet on phones and tablets, a left side panel (like a maps app) on wide screens.
+  const wide = window.matchMedia('(min-width: 1024px)');
   const sync = () => {
-    const inset = where.offsetHeight + (isPhone() ? 0 : 12);
-    viewport.setBottomInset(inset);
-    document.body.style.setProperty('--sheet-inset', `${inset}px`);
+    const side = wide.matches;
+    const open = !where.classList.contains('is-collapsed');
+    const bottom = side ? 0 : where.offsetHeight;
+    viewport.setInsets(bottom, side && open ? where.offsetLeft + where.offsetWidth : 0);
+    document.body.style.setProperty('--sheet-inset', `${bottom}px`);
   };
   new ResizeObserver(sync).observe(where);
+  new MutationObserver(sync).observe(where, { attributes: true, attributeFilter: ['class'] });
+  wide.addEventListener('change', sync);
 }
 viewport.tools.onPlayPick = (id) => play.pick(id);
 const inspector = store.readOnly ? null : new Inspector($('inspector'));

@@ -1,6 +1,6 @@
 import { store } from '../core/store.ts';
 import type { BlockType } from '../core/types.ts';
-import { BLOCK_TYPES, TYPE_DEFAULTS } from '../core/types.ts';
+import { BLOCK_TYPES, TYPE_DEFAULTS, isPoint } from '../core/types.ts';
 import { h, icon } from './dom.ts';
 import type { Tool } from '../core/store.ts';
 
@@ -13,6 +13,7 @@ const INFO: Record<BlockType, { name: string; tip: string }> = {
   stairs: { name: 'Stairs', tip: 'Walkable. Link to another floor to change floors.' },
   escalator: { name: 'Escalator', tip: 'Like stairs, preferred by routes, can be one-way.' },
   kiosk: { name: 'Screen', tip: 'An on-site screen. Its own visitor link starts routes here. Place it on a walkway.' },
+  marker: { name: 'Marker', tip: 'A place with no block (ATM, meeting point, info point). Click a walkway to drop a pin.' },
 };
 
 /** Bottom bar under the scene: block types to draw, active floor switcher and a contextual hint. */
@@ -74,13 +75,13 @@ export class Palette {
     if (COARSE) {
       content = keys(
         store.mode === 'play' ? 'Tap a room for the start, then the destination'
-        : drawing ? (store.drawType === 'kiosk' ? 'Tap a walkway to place a screen · tap Screen again to stop' : `Drag on ${floor?.name ?? 'the floor'} to draw · tap the block again to stop`)
+        : drawing ? (isPoint(store.drawType) ? `Tap a walkway to place a ${INFO[store.drawType].name.toLowerCase()} · tap ${INFO[store.drawType].name} again to stop` : `Drag on ${floor?.name ?? 'the floor'} to draw · tap the block again to stop`)
         : '1 finger orbit · 2 fingers pan, pinch zoom, twist rotate · tap to select');
     } else if (store.mode === 'play') {
       content = keys('Click a room to set the start, then another for the destination · ', ['Ctrl P'], ' stop');
     } else if (drawing) {
-      content = store.drawType === 'kiosk'
-        ? keys('Click a walkway to place a screen · ', ['Esc'], ' stop')
+      content = isPoint(store.drawType)
+        ? keys(`Click a walkway to place a ${INFO[store.drawType].name.toLowerCase()} · `, ['Esc'], ' stop')
         : keys(`Drag on ${floor?.name ?? 'the floor'} to draw a ${INFO[store.drawType].name.toLowerCase()} · `, ['Esc'], ' stop drawing');
     } else {
       content = keys(['Drag'], ' pan · ', ['Alt'], '+drag orbit · ', ['Right'], '-drag look, +', ['WASD'], ' fly · ', ['Scroll'], ' zoom · ', ['F'], ' focus');

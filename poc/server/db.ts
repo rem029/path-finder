@@ -68,6 +68,8 @@ for (const [table, col, def] of [
   ['blocks', 'brand', "TEXT NOT NULL DEFAULT ''"],
   ['blocks', 'description', "TEXT NOT NULL DEFAULT ''"],
   ['blocks', 'image_id', 'TEXT'],
+  ['blocks', 'logo', 'TEXT'],
+  ['blocks', 'photos', 'TEXT'],
   ['floors', 'surface', "TEXT NOT NULL DEFAULT 'grid'"],
   ['floors', 'shape', 'TEXT'],
 ] as const) {
@@ -134,6 +136,8 @@ export function getMap(id: string): MapData | null {
       brand: r.brand ?? '',
       description: r.description ?? '',
       imageId: r.image_id ?? null,
+      logo: r.logo ?? null,
+      photos: r.photos ? JSON.parse(r.photos) : [],
     }));
   return {
     id: m.id,
@@ -161,12 +165,13 @@ export function saveMap(map: MapData): MapData {
       insFloor.run(f.id, map.id, f.name, f.level, f.gridW, f.gridH, f.visible ? 1 : 0, i, f.onDemand ? 1 : 0, f.surface === 'blocks' ? 'blocks' : 'grid', f.shape ? JSON.stringify(f.shape) : null),
     );
     const insBlock = db.prepare(
-      `INSERT INTO blocks (id, floor_id, type, x, y, w, h, height, color, label, link_id, direction, sort, slug, category_id, brand, description, image_id)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO blocks (id, floor_id, type, x, y, w, h, height, color, label, link_id, direction, sort, slug, category_id, brand, description, image_id, logo, photos)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     );
     map.blocks.forEach((b, i) =>
       insBlock.run(b.id, b.floorId, b.type, b.x, b.y, b.w, b.h, b.height, b.color, b.label,
-        b.linkId, b.direction, i, b.slug ?? null, b.categoryId ?? null, b.brand ?? '', b.description ?? '', b.imageId ?? null),
+        b.linkId, b.direction, i, b.slug ?? null, b.categoryId ?? null, b.brand ?? '', b.description ?? '', b.imageId ?? null,
+        b.logo ?? null, b.photos?.length ? JSON.stringify(b.photos) : null),
     );
   });
   return getMap(map.id)!;

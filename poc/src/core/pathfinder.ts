@@ -1,3 +1,4 @@
+import { isStartPoint } from './types.ts';
 import type { Block, BlockType, Floor, MapData } from './types.ts';
 import { floorContains } from './shape.ts';
 import { isConnector } from './types.ts';
@@ -282,8 +283,8 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
 
   // Rooms: begin and end at the room centre so the line visibly leaves/enters it.
   const centre = (b: Block): RoutePoint => ({ floorId: b.floorId, x: b.x + b.w / 2, y: b.y + b.h / 2 });
-  if (from.type === 'room' || from.type === 'kiosk') points.unshift(centre(from));
-  if (to.type === 'room' || to.type === 'kiosk') points.push(centre(to));
+  if (isStartPoint(from.type)) points.unshift(centre(from));
+  if (isStartPoint(to.type)) points.push(centre(to));
 
   // Steps.
   const cell = map.settings.cellSize;

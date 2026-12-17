@@ -1,3 +1,4 @@
+import { isPoint } from '../core/types.ts';
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { store } from '../core/store.ts';
@@ -83,7 +84,7 @@ export class EditorTools {
     } else {
       this.gizmo.attach(mesh);
       this.attachedId = b.id;
-      this.gizmo.setMode(store.tool === 'scale' && b.type !== 'kiosk' ? 'scale' : 'translate');
+      this.gizmo.setMode(store.tool === 'scale' && !isPoint(b.type) ? 'scale' : 'translate');
       const tall = b.type === 'room' || b.type === 'obstacle';
       this.gizmo.showY = store.tool === 'scale' && tall;
     }
@@ -171,7 +172,7 @@ export class EditorTools {
       const end = this.cellAt(e, true) ?? down.cell;
       const x = Math.min(down.cell.x, end.x), y = Math.min(down.cell.y, end.y);
       const w = Math.abs(down.cell.x - end.x) + 1, h = Math.abs(down.cell.y - end.y) + 1;
-      if (store.drawType === 'kiosk') store.addBlock('kiosk', store.activeFloorId!, end.x, end.y, 1, 1);
+      if (isPoint(store.drawType)) store.addBlock(store.drawType, store.activeFloorId!, end.x, end.y, 1, 1);
       else store.addBlock(store.drawType, store.activeFloorId!, x, y, w, h);
       if (e.pointerType !== 'touch') this.showPreview(end, end);
       return;

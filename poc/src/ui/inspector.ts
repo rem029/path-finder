@@ -1,6 +1,6 @@
 import { store } from '../core/store.ts';
 import type { Block, BlockType, Direction } from '../core/types.ts';
-import { CATEGORY_PRESETS, TYPE_DEFAULTS, imageUrl, isConnector, visitorUrl } from '../core/types.ts';
+import { CATEGORY_PRESETS, TYPE_DEFAULTS, imageUrl, isConnector, isPlace, isPoint, isStartPoint, logoSrc, visitorUrl } from '../core/types.ts';
 import { api } from '../core/api.ts';
 import { uid } from '../core/store.ts';
 import { DEFAULT_SHAPE } from '../core/shape.ts';
@@ -11,7 +11,7 @@ import type { Bound } from './fields.ts';
 import { colorField, numberField, pairField, section, segmented, selectField, textField } from './fields.ts';
 
 const TYPE_LABEL: Record<BlockType, string> = {
-  room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', stairs: 'Stairs', escalator: 'Escalator', kiosk: 'Screen',
+  room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', stairs: 'Stairs', escalator: 'Escalator', kiosk: 'Screen', marker: 'Marker',
 };
 
 /** Right panel in edit mode: properties of the selected block, floor, or the map. */
@@ -79,7 +79,7 @@ export class Inspector {
         () => get().type,
         (t) => patch({ type: t, height: TYPE_DEFAULTS[t].height, color: TYPE_DEFAULTS[t].color }))),
       this.bind(colorField('Colour', () => get().color, (c) => patch({ color: c }, `color:${id}`))),
-      b.type === 'room' ? this.bind(this.categoryField(id)) : null,
+      isPlace(b.type) ? this.bind(this.categoryField(id)) : null,
       hasSlug(b) ? this.bind(this.slugField(id)) : null,
     );
 
@@ -90,13 +90,13 @@ export class Inspector {
     const flat = b.type === 'walkway';
     const transform = section('Transform',
       this.bind(pairField('Position', xField, yField)),
-      b.type === 'kiosk' ? null : this.bind(pairField('Size', wField, hField)),
+      isPoint(b.type) ? null : this.bind(pairField('Size', wField, hField)),
       flat ? null : this.bind(numberField('Height', () => get().height, (v) => patch({ height: v }, `height:${id}`),
         { min: 0.1, max: 30, step: 0.1, unit: 'm' })),
     );
 
     const connector = isConnector(b.type) ? this.connectorSection(b) : b.type === 'kiosk' ? this.screenSection(b) : null;
-    const details = b.type === 'room' || b.type === 'kiosk' ? this.detailsSection(id) : null;
+    const details = isStartPoint(b.type) ? this.detailsSection(id) : null;
 
     const actions = h('div', { class: 'insp-actions' },
       h('button', { class: 'btn', onclick: () => store.focus('block', id) }, icon('focus'), 'Focus', h('kbd', { text: 'F' })),
@@ -208,11 +208,45 @@ export class Inspector {
     const status = h('span', { class: 'field__hint' });
     const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true }) as HTMLInputElement;
     const showPreview = () => {
-      const img = get().imageId;
-      preview.replaceChildren(img ? h('img', { src: imageUrl(img), alt: '' }) : icon('camera'));
+      const img = logoSrc(get());
+      preview.replaceChildren(img ? h('img', { src: img, alt: '' }) : icon('camera'));
       remove.hidden = !img;
     };
-    const remove = h('button', { class: 'btn btn--sm btn--ghost', type: 'button', onclick: () => { store.patchBlock(id, { imageId: null }); showPreview(); } }, icon('trash'), 'Remove');
+    const remove = h('button', { class: 'btn btn--sm btn--ghost', type: 'button', onclick: () => { store.patchBlock(id, { imageId: null, logo: null }); showPreview(); } }, icon('trash'), 'Remove');
+
+    // Photos: a small gallery shown on the visitor's place card.
+    const photoList = h('div', { class: 'photo-field' });
+    const photoStatus = h('span', { class: 'field__hint' });
+    const photoFile = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true }) as HTMLInputElement;
+    const showPhotos = () => {
+      const photos = get().photos ?? [];
+      photoList.replaceChildren(
+        ...photos.map((p, i) => h('div', { class: 'photo-field__item' },
+          h('img', { src: p.src, alt: '', title: p.credit ?? '' }),
+          h('button', {
+            class: 'photo-field__remove', type: 'button', 'aria-label': `Remove photo ${i + 1}`,
+            onclick: () => { store.patchBlock(id, { photos: photos.filter((_, j) => j !== i) }); showPhotos(); },
+          }, icon('x')))),
+        photos.length < 8
+          ? h('button', { class: 'photo-field__add', type: 'button', 'aria-label': 'Add photo', onclick: () => photoFile.click() }, icon('plus'))
+          : '');
+    };
+    photoFile.addEventListener('change', async () => {
+      const f = photoFile.files?.[0];
+      photoFile.value = '';
+      if (!f || !store.map) return;
+      photoStatus.textContent = 'Uploading…';
+      try {
+        const blob = await downscale(f, 960);
+        const imgId = await api.uploadImage(store.map.id, blob);
+        store.patchBlock(id, { photos: [...(get().photos ?? []), { src: imageUrl(imgId) }] });
+        photoStatus.textContent = '';
+        showPhotos();
+      } catch (err) {
+        photoStatus.textContent = (err as Error).message;
+      }
+    });
+    showPhotos();
     file.addEventListener('change', async () => {
       const f = file.files?.[0];
       file.value = '';
@@ -232,11 +266,13 @@ export class Inspector {
     return section('Details',
       brand,
       h('div', { class: 'field field--stack' }, h('span', { class: 'field__label', text: 'Description' }), desc),
-      h('div', { class: 'field img-field' }, h('span', { class: 'field__label', text: 'Image' }),
+      h('div', { class: 'field img-field' }, h('span', { class: 'field__label', text: 'Logo' }),
         h('div', { class: 'img-field__row' }, preview,
           h('button', { class: 'btn btn--sm', type: 'button', onclick: () => file.click() }, icon('plus'), 'Upload'), remove, file),
         status),
-      h('p', { class: 'empty-note', text: 'Shown on the map label and to visitors. Logos look best square.' }));
+      h('p', { class: 'empty-note', text: 'Shown on the map label and to visitors. Logos look best square.' }),
+      h('div', { class: 'field field--stack' }, h('span', { class: 'field__label', text: 'Photos' }), photoList, photoFile, photoStatus),
+      h('p', { class: 'empty-note', text: 'Shown to visitors on the place card, up to 8.' }));
   }
 
   /** Which of the map's categories a room belongs to (used to group destinations for visitors). */
@@ -397,7 +433,7 @@ export class Inspector {
   private mapView() {
     const map = store.map;
     if (!map) return h('div', { class: 'panel__body' });
-    const rooms = map.blocks.filter((b) => b.type === 'room').length;
+    const rooms = map.blocks.filter((b) => isPlace(b.type)).length;
     const links = new Set(map.blocks.map((b) => b.linkId).filter(Boolean)).size;
     return h('div', { class: 'panel__body' },
       h('div', { class: 'insp-header' }, icon('map', 'icon icon--lg'),

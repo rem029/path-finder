@@ -1,5 +1,5 @@
 import type { Block, CameraView, Floor, MapData } from '../src/core/types.ts';
-import { BLOCK_TYPES, DEFAULT_SETTINGS } from '../src/core/types.ts';
+import { BLOCK_TYPES, DEFAULT_SETTINGS, isMediaSrc } from '../src/core/types.ts';
 import type { FloorShape } from '../src/core/types.ts';
 import { slugify } from '../src/core/slug.ts';
 
@@ -75,6 +75,11 @@ export function parseMap(id: string, body: any): MapData {
       brand: str(b.brand, 60).trim(),
       description: str(b.description, 600).trim(),
       imageId: typeof b.imageId === 'string' && /^[0-9a-f-]{36}$/.test(b.imageId) ? b.imageId : null,
+      logo: isMediaSrc(b.logo) ? b.logo : null,
+      photos: (Array.isArray(b.photos) ? b.photos : [])
+        .filter((p: any) => p && isMediaSrc(p.src))
+        .slice(0, 8)
+        .map((p: any) => ({ src: p.src, ...(typeof p.credit === 'string' && p.credit.trim() ? { credit: str(p.credit, 200).trim() } : {}) })),
     };
     if (!block.id || blockIds.has(block.id)) throw new Error('Block ids must be unique');
     if (!floorIds.has(block.floorId)) throw new Error(`Block ${block.id} references an unknown floor`);

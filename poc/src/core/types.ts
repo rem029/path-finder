@@ -1,8 +1,11 @@
-/** `kiosk` is an on-site screen: a fixed starting point with its own visitor link. */
-export type BlockType = 'room' | 'walkway' | 'obstacle' | 'stairs' | 'escalator' | 'kiosk';
+/**
+ * `kiosk` is an on-site screen: a fixed starting point with its own visitor link.
+ * `marker` is a place without a block (an ATM, a meeting point…): a pin on a walkway.
+ */
+export type BlockType = 'room' | 'walkway' | 'obstacle' | 'stairs' | 'escalator' | 'kiosk' | 'marker';
 export type Direction = 'up' | 'down' | 'both';
 
-export const BLOCK_TYPES: BlockType[] = ['room', 'walkway', 'obstacle', 'stairs', 'escalator', 'kiosk'];
+export const BLOCK_TYPES: BlockType[] = ['room', 'walkway', 'obstacle', 'stairs', 'escalator', 'kiosk', 'marker'];
 export const CONNECTOR_TYPES: BlockType[] = ['stairs', 'escalator'];
 export const isConnector = (t: BlockType) => t === 'stairs' || t === 'escalator';
 
@@ -30,11 +33,29 @@ export interface Block {
   brand?: string;
   /** Rooms and screens: short text shown to visitors. */
   description?: string;
-  /** Rooms and screens: uploaded logo or photo (served at /api/images/<id>). */
+  /** Rooms and screens: uploaded logo (served at /api/images/<id>). Wins over `logo`. */
   imageId?: string | null;
+  /** Rooms and screens: logo file from the media folder, e.g. /media/logos/x.svg. */
+  logo?: string | null;
+  /** Rooms and screens: photos shown on the place card. */
+  photos?: Photo[];
+}
+
+export interface Photo {
+  /** /api/images/<id> (uploaded) or /media/... (media folder). */
+  src: string;
+  /** Author and licence, shown under the photo. */
+  credit?: string;
 }
 
 export const imageUrl = (id: string) => `/api/images/${id}`;
+/** The place's logo: an uploaded image, else a media-folder logo. */
+export const logoSrc = (b: { imageId?: string | null; logo?: string | null }) =>
+  b.imageId ? imageUrl(b.imageId) : b.logo || null;
+/** Only our own image URLs are accepted: uploads and the media folder. */
+export const isMediaSrc = (s: unknown): s is string =>
+  typeof s === 'string' && s.length <= 200 && !s.includes('..') &&
+  (/^\/api\/images\/[0-9a-f-]{36}$/.test(s) || /^\/media\/[\w\-/.]+\.(svg|jpe?g|png|webp)$/i.test(s));
 
 /** A map-defined way to group destinations, e.g. "Restaurants" in a mall or "Pantry" in an office. */
 export interface Category {
@@ -139,10 +160,15 @@ export const TYPE_DEFAULTS: Record<BlockType, { color: string; height: number; l
   stairs: { color: '#c9822b', height: 0.3, label: 'Stairs' },
   escalator: { color: '#2f9e8f', height: 0.3, label: 'Escalator' },
   kiosk: { color: '#d65db1', height: 1.8, label: 'Screen' },
+  marker: { color: '#e5534b', height: 1, label: 'Marker' },
 };
 
-/** Places people can start a route from: rooms and on-site screens. */
-export const isStartPoint = (t: BlockType) => t === 'room' || t === 'kiosk';
+/** Places people can start a route from: rooms, markers and on-site screens. */
+export const isStartPoint = (t: BlockType) => t === 'room' || t === 'marker' || t === 'kiosk';
+/** Destinations visitors can look up: rooms and markers. */
+export const isPlace = (t: BlockType | undefined) => t === 'room' || t === 'marker';
+/** Single-cell point blocks, placed with one click on a walkway. */
+export const isPoint = (t: BlockType) => t === 'kiosk' || t === 'marker';
 
 /** Visitor link for a published map, optionally pinned to a screen as the fixed start. */
 export const visitorUrl = (origin: string, publishSlug: string, screenSlug?: string) =>

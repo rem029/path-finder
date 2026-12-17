@@ -56,7 +56,7 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
     if (key === 'q') store.setTool('hand');
     else if (key === 'w') store.setTool('move');
     else if (key === 'r') store.setTool('scale');
-    else if (/^[1-6]$/.test(e.key)) store.setTool('draw', BLOCK_TYPES[Number(e.key) - 1]);
+    else if (/^[1-7]$/.test(e.key)) store.setTool('draw', BLOCK_TYPES[Number(e.key) - 1]);
     else if (e.key === 'Escape') {
       if (store.tool === 'draw') store.setTool('move');
       else store.select(null);

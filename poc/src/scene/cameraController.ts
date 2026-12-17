@@ -100,14 +100,14 @@ export class CameraController {
   }
 
   /**
-   * `inset` px at the bottom are covered by UI (the visitor sheet): framing and the view's
-   * centre use only the area above it, while the picture still fills the whole canvas.
+   * `bottom` / `left` px are covered by UI (the visitor sheet or side panel): framing and the
+   * view's centre use only the uncovered area, while the picture still fills the whole canvas.
    */
-  setAspect(w: number, h: number, inset = 0) {
-    const visible = Math.max(1, h - inset);
-    this.persp.aspect = w / visible;
+  setAspect(w: number, h: number, bottom = 0, left = 0) {
+    const vw = Math.max(1, w - left), vh = Math.max(1, h - bottom);
+    this.persp.aspect = vw / vh;
     for (const cam of [this.persp, this.ortho]) {
-      if (inset > 0) cam.setViewOffset(w, visible, 0, 0, w, h);
+      if (bottom > 0 || left > 0) cam.setViewOffset(vw, vh, -left, 0, w, h);
       else cam.clearViewOffset();
     }
     this.persp.updateProjectionMatrix();

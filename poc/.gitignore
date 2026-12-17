@@ -2,3 +2,6 @@ node_modules
 dist
 data/*.db*
 .env
+
+# Downloaded/generated demo media (not in git)
+public/media/

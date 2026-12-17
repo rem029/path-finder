@@ -1,3 +1,4 @@
+import { isPoint } from '../core/types.ts';
 import * as THREE from 'three';
 import { CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { store } from '../core/store.ts';
@@ -99,7 +100,7 @@ export class Viewport {
     store.on('focus', ({ kind, id }) => {
       const box = kind === 'block' ? this.mapView.blockBox(id) : this.mapView.floorBox(id);
       // A screen is one cell: show its surroundings, not just the pillar.
-      if (box && kind === 'block' && store.block(id)?.type === 'kiosk') box.expandByVector(new THREE.Vector3(13, 0, 13));
+      if (box && kind === 'block' && isPoint(store.block(id)?.type ?? 'room')) box.expandByVector(new THREE.Vector3(13, 0, 13));
       if (box) this.cam.focus(box);
     });
   }
@@ -157,9 +158,12 @@ export class Viewport {
   private bottomInset = 0;
 
   /** Pixels at the bottom covered by an overlay; the camera frames the area above them. */
-  setBottomInset(px: number) {
-    if (Math.abs(px - this.bottomInset) < 1) return;
-    this.bottomInset = px;
+  private leftInset = 0;
+  /** Screen area covered by visitor UI: a bottom sheet, or a left side panel on wide screens. */
+  setInsets(bottom: number, left = 0) {
+    if (Math.abs(bottom - this.bottomInset) < 1 && Math.abs(left - this.leftInset) < 1) return;
+    this.bottomInset = bottom;
+    this.leftInset = left;
     this.resize();
   }
 
@@ -168,7 +172,7 @@ export class Viewport {
     if (!w || !h) return;
     this.renderer.setSize(w, h);
     this.labels.setSize(w, h);
-    this.cam.setAspect(w, h, Math.min(this.bottomInset, h * 0.6));
+    this.cam.setAspect(w, h, Math.min(this.bottomInset, h * 0.6), Math.min(this.leftInset, w * 0.5));
     this.routeView.setResolution(w, h);
   }
 

@@ -1,7 +1,7 @@
 import { findRoute, type RouteStep } from '../core/pathfinder.ts';
 import { store } from '../core/store.ts';
 import { h, icon } from './dom.ts';
-import { imageUrl, isStartPoint, type Block } from '../core/types.ts';
+import { isPlace, isStartPoint, logoSrc, type Block } from '../core/types.ts';
 import { findBySlug, slugMap } from '../core/slug.ts';
 import { sheetHead } from './inspector.ts';
 
@@ -52,13 +52,13 @@ export class PlayPanel {
       this.infoId = id;
       this.collapsed = false;
       this.bumpIdle();
-      store.focus('block', id);
+      // No camera move: the visitor keeps the view they chose.
       this.renderVisitor();
       return;
     }
     if (this.lockedFrom) {
       // Screens: every tap picks the destination.
-      if (id !== this.lockedFrom && store.block(id)?.type === 'room') {
+      if (id !== this.lockedFrom && isPlace(store.block(id)?.type)) {
         this.toId = id;
         this.compute();
       }
@@ -86,7 +86,7 @@ export class PlayPanel {
     this.lockedFrom = resolve(this.lockedFrom);
     this.fromId = resolve(this.fromId);
     this.toId = resolve(this.toId);
-    const isRoom = (id: string | null) => !!id && store.block(id)?.type === 'room';
+    const isRoom = (id: string | null) => !!id && isPlace(store.block(id)?.type);
     const isStart = (id: string | null) => !!id && isStartPoint(store.block(id)?.type ?? 'walkway');
     if (this.lockedFrom && !isStart(this.lockedFrom)) this.lockedFrom = null;
     if (!isStart(this.fromId)) this.fromId = this.lockedFrom;
@@ -171,7 +171,7 @@ export class PlayPanel {
       h('option', { value: '', text: placeholder }),
       ...floors.map((f) => {
         const blocks = store.blocksOn(f.id);
-        const rooms = blocks.filter((b) => b.type === 'room').sort(byLabel);
+        const rooms = blocks.filter((b) => isPlace(b.type)).sort(byLabel);
         const screens = withScreens ? blocks.filter((b) => b.type === 'kiosk').sort(byLabel) : [];
         return rooms.length || screens.length
           ? h('optgroup', { label: f.name },
@@ -235,7 +235,7 @@ export class PlayPanel {
   }
 
   private places() {
-    return (store.map?.blocks ?? []).filter((b) => b.type === 'room');
+    return (store.map?.blocks ?? []).filter((b) => isPlace(b.type));
   }
 
   /** Bottom overlay for visitors: browse destinations by category or floor, then follow the route. */
@@ -359,8 +359,8 @@ export class PlayPanel {
           class: `place${b.id === this.fromId ? ' is-start' : ''}`, disabled: b.id === this.fromId,
           onclick: () => this.chooseDest(b.id),
         },
-          b.imageId
-            ? h('img', { class: 'place__img', src: imageUrl(b.imageId), alt: '', loading: 'lazy' })
+          logoSrc(b)
+            ? h('img', { class: 'place__img', src: logoSrc(b)!, alt: '', loading: 'lazy' })
             : h('span', { class: 'place__swatch', style: `--c:${b.color}` }),
           h('span', { class: 'place__text' }, h('strong', { text: b.label || 'Room' }),
             sub ? h('span', { class: 'muted', text: b.id === this.fromId ? 'You are here' : sub }) : null));
@@ -441,15 +441,23 @@ export class PlayPanel {
   }
 
   private placeCard(b: Block | null, always = false) {
-    if (!b || (!always && !b.imageId && !b.description && !b.brand)) return null;
+    const logo = b && logoSrc(b);
+    const photos = b?.photos ?? [];
+    if (!b || (!always && !logo && !photos.length && !b.description && !b.brand)) return null;
     const cat = this.categories().find((c) => c.id === b.categoryId);
     const meta = [b.brand && b.brand !== b.label ? b.brand : '', cat?.name ?? '', store.floor(b.floorId)?.name ?? ''].filter(Boolean).join(' · ');
-    return h('div', { class: 'place-card' },
-      b.imageId ? h('img', { class: 'place-card__img', src: imageUrl(b.imageId), alt: '' }) : null,
+    const card = h('div', { class: 'place-card' },
+      logo ? h('img', { class: 'place-card__img', src: logo, alt: '' }) : null,
       h('div', { class: 'place-card__text' },
         h('strong', { text: b.label }),
         meta ? h('span', { class: 'muted', text: meta }) : null,
         b.description ? h('p', { text: b.description }) : null));
+    if (!photos.length) return card;
+    const gallery = h('div', { class: 'photo-strip', role: 'list', 'aria-label': `Photos of ${b.label}` },
+      ...photos.map((p, i) => h('figure', { class: 'photo-strip__item', role: 'listitem' },
+        h('img', { src: p.src, alt: `${b.label}, photo ${i + 1}`, loading: 'lazy' }),
+        p.credit ? h('figcaption', { text: p.credit }) : null)));
+    return h('div', { class: 'place-media' }, gallery, card);
   }
 
   private colorOf(b: Block) {

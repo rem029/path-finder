@@ -6,11 +6,17 @@ import { shapeOutline } from '../core/shape.ts';
 import type { FloorShape } from '../core/types.ts';
 import { store } from '../core/store.ts';
 import type { Block, BlockType, Floor } from '../core/types.ts';
-import { imageUrl, isConnector } from '../core/types.ts';
+import { isConnector, isPoint, isStartPoint, logoSrc } from '../core/types.ts';
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1).translate(0.5, 0.5, 0.5);
 const UNIT_EDGES = new THREE.EdgesGeometry(UNIT_BOX);
 const KIOSK_BOX = new THREE.BoxGeometry(0.42, 1, 0.42).translate(0.5, 0.5, 0.5);
+/** Marker: a map pin over a disc on the floor (no block). Unit cell, height 1. */
+const MARKER_PIN = mergeGeometries([
+  new THREE.CylinderGeometry(0.34, 0.34, 0.03, 32).translate(0.5, 0.015, 0.5),
+  new THREE.ConeGeometry(0.2, 0.55, 24).rotateX(Math.PI).translate(0.5, 0.45, 0.5),
+  new THREE.SphereGeometry(0.22, 24, 16).translate(0.5, 0.78, 0.5),
+])!;
 const SLAB_THICKNESS = 0.12;
 
 /** Repeating surface patterns so connectors read differently from rooms at a glance. */
@@ -178,14 +184,14 @@ export class MapView {
       tex.needsUpdate = true;
       mat.map = tex;
     }
-    if (b.type === 'kiosk') {
+    if (b.type === 'kiosk' || b.type === 'marker') {
       mat.emissive.set(b.color);
       mat.emissiveIntensity = 0.25;
     }
     // On shaped floors, walkways are trimmed exactly at the outline (and the hole).
     const fshape = store.floor(b.floorId)?.shape;
     if (flat && fshape && fshape.kind !== 'grid') clipToShape(mat, fshape);
-    const mesh = new THREE.Mesh(b.type === 'kiosk' ? KIOSK_BOX : UNIT_BOX, mat);
+    const mesh = new THREE.Mesh(b.type === 'kiosk' ? KIOSK_BOX : b.type === 'marker' ? MARKER_PIN : UNIT_BOX, mat);
     mesh.position.set(b.x, flat ? 0.004 : 0, b.y);
     mesh.scale.set(b.w, b.height, b.h);
     mesh.castShadow = !flat;
@@ -196,10 +202,11 @@ export class MapView {
 
     if (b.label && b.type !== 'walkway' && b.type !== 'obstacle') {
       const el = document.createElement('div');
-      el.className = `scene-tag scene-tag--${b.type}${b.imageId ? ' scene-tag--img' : ''}`;
-      if (b.imageId) {
+      const logo = logoSrc(b);
+      el.className = `scene-tag scene-tag--${b.type}${logo ? ' scene-tag--img' : ''}`;
+      if (logo) {
         const img = document.createElement('img');
-        img.src = imageUrl(b.imageId);
+        img.src = logo;
         img.alt = '';
         img.loading = 'lazy';
         el.append(img);
@@ -294,10 +301,10 @@ export class MapView {
     if (id === this.hoverId) return;
     const prev = this.hoverId && this.blockMeshes.get(this.hoverId);
     const prevBlock = this.hoverId ? store.block(this.hoverId) : null;
-    if (prev) (prev.material as THREE.MeshStandardMaterial).emissive.set(prevBlock?.type === 'kiosk' ? prevBlock.color : 0x000000);
+    if (prev) (prev.material as THREE.MeshStandardMaterial).emissive.set(prevBlock && isPoint(prevBlock.type) ? prevBlock.color : 0x000000);
     this.hoverId = id;
     const next = id && this.blockMeshes.get(id);
-    if (next && store.block(id)?.type !== 'kiosk') (next.material as THREE.MeshStandardMaterial).emissive.setHex(0x1d2a3d);
+    if (next && !isPoint(store.block(id)?.type ?? 'room')) (next.material as THREE.MeshStandardMaterial).emissive.setHex(0x1d2a3d);
   }
 
   /** World-space bounds of a block, for camera focus. */
@@ -327,7 +334,7 @@ export class MapView {
     this.blockMeshes.forEach((mesh) => {
       const b = store.block(mesh.userData.blockId);
       if (!b || !store.floor(b.floorId)?.visible) return;
-      if (store.mode === 'edit' ? b.floorId === store.activeFloorId : b.type === 'room' || b.type === 'kiosk') out.push(mesh);
+      if (store.mode === 'edit' ? b.floorId === store.activeFloorId : isStartPoint(b.type)) out.push(mesh);
     });
     return out;
   }

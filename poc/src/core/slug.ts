@@ -15,7 +15,7 @@ export function slugify(text: string, max = 60): string {
 export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/;
 
 /** Rooms and screens are addressable in visitor links. */
-export const hasSlug = (b: Block) => b.type === 'room' || b.type === 'kiosk';
+export const hasSlug = (b: Block) => b.type === 'room' || b.type === 'marker' || b.type === 'kiosk';
 
 /**
  * Link names for every room and screen of a map. A block's custom `slug` wins;

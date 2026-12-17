@@ -3,9 +3,9 @@ import type { Block, BlockType } from '../core/types.ts';
 import { h, icon } from './dom.ts';
 import { closeOverlays, layoutMode } from './layout.ts';
 
-const TYPE_ORDER: BlockType[] = ['room', 'kiosk', 'stairs', 'escalator', 'walkway', 'obstacle'];
+const TYPE_ORDER: BlockType[] = ['room', 'marker', 'kiosk', 'stairs', 'escalator', 'walkway', 'obstacle'];
 const TYPE_NAME: Record<BlockType, string> = {
-  room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', stairs: 'Stairs', escalator: 'Escalator', kiosk: 'Screen',
+  room: 'Room', walkway: 'Walkway', obstacle: 'Obstacle', stairs: 'Stairs', escalator: 'Escalator', kiosk: 'Screen', marker: 'Marker',
 };
 
 /** Left panel: floors (top floor first) with their blocks, like Unity's hierarchy. */

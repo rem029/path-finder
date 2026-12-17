@@ -869,3 +869,66 @@ body.is-visitor .floor-toggle { top: 196px; transform: none; max-height: calc(10
 .info-back { align-self: flex-start; font-size: 12.5px; }
 .where:has(.info-actions) { height: auto; max-height: min(48%, 460px); }
 @media (max-width: 760px) { .where:has(.info-actions) { max-height: 62%; } }
+
+/* ── Visitor sheet: full width along the bottom on every screen size ── */
+.where {
+  left: 0; right: 0; bottom: 0; transform: none; width: auto;
+  border-radius: 16px 16px 0 0; border-bottom: 0; border-left: 0; border-right: 0;
+  padding-bottom: env(safe-area-inset-bottom);
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.35);
+}
+.where.is-collapsed { height: calc(70px + env(safe-area-inset-bottom)); }
+@media (min-width: 761px) {
+  .where__head, .where__body { padding-left: 24px; padding-right: 24px; }
+  .where__chips { margin: 0 -24px; padding: 0 24px 2px; }
+  .info-actions { max-width: 560px; }
+}
+
+/* ── Wide screens: the panel docks on the left, like a maps app ── */
+@media (min-width: 1024px) {
+  .where, .where:has(.where__route), .where:has(.info-actions) {
+    top: 12px; bottom: 12px; left: 12px; right: auto; width: 400px;
+    height: auto; max-height: none;
+    border: 1px solid var(--line); border-radius: 14px; padding-bottom: 0;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  }
+  .where.is-collapsed { bottom: auto; height: auto; max-height: none; }
+  .where__grab { display: none; }
+  .where__title { padding-top: 12px; }
+  .where__head, .where__body { padding-left: 16px; padding-right: 16px; }
+  .where__chips { margin: 0 -16px; padding: 0 16px 2px; }
+  .where__places { grid-template-columns: 1fr 1fr; }
+  .info-actions { max-width: none; }
+  body.is-visitor .viewport__hint { top: auto; bottom: 10px; left: 424px; }
+}
+
+/* ── Place photos (visitor card) and photo field (inspector) ── */
+.place-media { display: flex; flex-direction: column; gap: 8px; }
+.photo-strip {
+  display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: thin;
+  margin: 0 -2px; padding: 0 2px 2px; overscroll-behavior-x: contain;
+}
+.photo-strip__item { position: relative; flex: 0 0 86%; margin: 0; scroll-snap-align: start; border-radius: 10px; overflow: hidden; background: var(--bg-2); aspect-ratio: 16 / 10; }
+.photo-strip__item:only-child { flex-basis: 100%; }
+.photo-strip__item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-strip__item figcaption {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 8px 4px;
+  font-size: 10px; color: rgba(255, 255, 255, 0.82); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.6));
+}
+.place-card__img { object-fit: contain; }
+.photo-field { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.photo-field__item { position: relative; aspect-ratio: 4 / 3; border-radius: 6px; overflow: hidden; background: var(--bg-2); }
+.photo-field__item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-field__remove {
+  position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; padding: 0; display: grid; place-items: center;
+  border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.65); color: #fff; cursor: pointer; opacity: 0; transition: opacity 0.12s;
+}
+.photo-field__remove .icon { width: 12px; height: 12px; }
+.photo-field__item:hover .photo-field__remove, .photo-field__remove:focus-visible { opacity: 1; }
+@media (pointer: coarse) { .photo-field__remove { opacity: 1; } }
+.photo-field__add { aspect-ratio: 4 / 3; border: 1px dashed var(--line-strong); border-radius: 6px; background: none; color: var(--text-3); cursor: pointer; display: grid; place-items: center; }
+.photo-field__add:hover { color: var(--text); border-color: var(--text-3); }
+
+/* Marker: a pin, not a block */
+.block-btn__swatch--marker, .type-dot--marker { border-radius: 50% 50% 50% 0; transform: rotate(-45deg) scale(0.85); }
