@@ -58,6 +58,7 @@ export class Palette {
   readonly floorMenu: HTMLElement;
   private floorSwitch: HTMLElement;
   private floorName: HTMLButtonElement;
+  private floorLabel: HTMLElement;
   private dragPill: HTMLElement;
   private drag: PendingDrag | null = null;
   private suppressClick = false;
@@ -67,6 +68,7 @@ export class Palette {
     this.hint = hint;
     this.tools = tools;
     this.floorMenu = h('div', { class: 'floor-switch__menu', hidden: true });
+    this.floorLabel = h('span', { class: 'floor-switch__label' });
     this.floorName = h('button', {
       class: 'btn floor-switch__name',
       type: 'button',
@@ -74,7 +76,7 @@ export class Palette {
       'aria-haspopup': 'true',
       'aria-expanded': 'false',
       onclick: () => (this.floorMenu.hidden ? this.openFloors() : this.closeFloors()),
-    }) as HTMLButtonElement;
+    }, this.floorLabel) as HTMLButtonElement;
 
     // 1. Mode: Draw | Drag segmented switch.
     const modeBtn = (mode: PlaceMode, label: string, tip: string) => {
@@ -297,6 +299,7 @@ export class Palette {
       if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) <= DRAG_THRESHOLD) return;
       d.active = true;
       this.suppressClick = true;
+      this.syncMode();
       this.closeBlocks();
       this.closeShapes();
       this.closeFloors();
@@ -354,6 +357,7 @@ export class Palette {
   private cleanupDrag(pointerId: number) {
     const type = this.drag?.type ?? store.drawType;
     this.drag = null;
+    this.syncMode();
     this.tools.dragGhost(type, null);
     this.dragPill.hidden = true;
     document.body.classList.remove('is-dragging-block');
@@ -366,6 +370,16 @@ export class Palette {
     window.removeEventListener('keydown', this.onDragKeyDown, true);
   }
 
+  private syncMode() {
+    const placing = (store.mode === 'edit' && store.tool === 'draw') || !!this.drag?.active;
+    this.modeButtons.forEach((b, m) => {
+      const chosen = store.placeMode === m;
+      b.classList.toggle('is-active', chosen && placing);
+      b.classList.toggle('is-chosen', chosen && !placing);
+      b.setAttribute('aria-pressed', String(chosen));
+    });
+  }
+
   private sync() {
     if (store.mode !== 'edit') {
       this.closeBlocks();
@@ -376,11 +390,7 @@ export class Palette {
     const drawing = store.mode === 'edit' && store.tool === 'draw';
     const dragMode = store.placeMode === 'drag';
 
-    this.modeButtons.forEach((b, m) => {
-      const on = store.placeMode === m;
-      b.classList.toggle('is-active', on);
-      b.setAttribute('aria-pressed', String(on));
-    });
+    this.syncMode();
 
     const curType = store.drawType;
     this.blockToggle.replaceChildren(
@@ -421,7 +431,7 @@ export class Palette {
 
     const floor = store.activeFloor();
     const hasManyFloors = (store.map?.floors.length ?? 0) >= 2;
-    this.floorName.textContent = floor ? store.floorTitle(floor.id) : '—';
+    this.floorLabel.textContent = floor ? store.floorTitle(floor.id) : '—';
     this.floorName.disabled = !hasManyFloors;
     if (!hasManyFloors) this.closeFloors();
 

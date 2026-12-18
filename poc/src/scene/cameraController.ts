@@ -341,7 +341,7 @@ export class CameraController {
     const fresh = time - this.vel.t < 80;
     const speed = Math.hypot(this.vel.x, this.vel.y);
     if (REDUCED_MOTION.matches || !fresh || speed < 120) return;
-    const max = 2500;
+    const max = mode === 'pan' ? 1200 : 2500;
     const s = Math.min(1, max / speed);
     this.glide = { mode, vx: this.vel.x * s, vy: this.vel.y * s };
   }

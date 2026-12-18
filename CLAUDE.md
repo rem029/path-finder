@@ -96,5 +96,5 @@ part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host cont
 `/v/demo-crescent-lane` (plan 05: shops turned along a curved lane, a building turned 25° with one entrance doorway).
 
 ## Next
-Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (done) → 05 place and turn blocks (in progress) → 06 builder mode (planned, open questions).
+Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (done) → 05 place and turn blocks (done) → 06 builder mode (planned, open questions).
 See `docs/plans/README.md` for the status of each.

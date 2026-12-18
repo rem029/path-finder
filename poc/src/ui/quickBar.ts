@@ -219,7 +219,7 @@ export class QuickBar {
     const host = this.el.parentElement;
     const w = host?.clientWidth ?? 0;
     const h = host?.clientHeight ?? 0;
-    if (!w || !h) { this.el.hidden = true; return; }
+    if (!host || !w || !h) { this.el.hidden = true; return; }
 
     const box = this.selectionBox();
     if (!box) { this.el.hidden = true; return; }
@@ -246,8 +246,27 @@ export class QuickBar {
     let y = y0 - GAP - barH;
     if (y < MARGIN) y = y1 + GAP + barH <= h - MARGIN ? y1 + GAP : MARGIN;
 
-    const x = Math.round(clamp((x0 + x1) / 2 - barW / 2, MARGIN, Math.max(MARGIN, w - barW - MARGIN)));
-    const clampedY = Math.round(clamp(y, MARGIN, Math.max(MARGIN, h - barH - MARGIN)));
+    let x = Math.round(clamp((x0 + x1) / 2 - barW / 2, MARGIN, Math.max(MARGIN, w - barW - MARGIN)));
+    let clampedY = Math.round(clamp(y, MARGIN, Math.max(MARGIN, h - barH - MARGIN)));
+
+    // Keep clear of the view cube (top-right of the scene).
+    const cubeEl = host.querySelector<HTMLElement>('.view-cube');
+    if (cubeEl) {
+      const cr = cubeEl.getBoundingClientRect();
+      if (cr.width > 0 && cr.height > 0) {
+        const hr = host.getBoundingClientRect();
+        const left = cr.left - hr.left;
+        const top = cr.top - hr.top;
+        const right = cr.right - hr.left;
+        const bottom = cr.bottom - hr.top;
+        if (x < right + GAP && x + barW > left - GAP && clampedY < bottom + GAP && clampedY + barH > top - GAP) {
+          const leftX = Math.round(left - GAP - barW);
+          if (leftX >= MARGIN) x = leftX;
+          else clampedY = Math.round(clamp(bottom + GAP, MARGIN, Math.max(MARGIN, h - barH - MARGIN)));
+        }
+      }
+    }
+
     const tf = `translate(${x}px, ${clampedY}px)`;
     if (tf !== this.lastTransform) {
       this.lastTransform = tf;

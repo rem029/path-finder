@@ -3,7 +3,8 @@ import type { Block, BlockType, Building, Floor, MapData } from '../src/core/typ
 import { DEFAULT_SETTINGS, TYPE_DEFAULTS } from '../src/core/types.ts';
 import { blockCellBounds, blockCellFull, normalizeRotation } from '../src/core/blockShape.ts';
 import { floorCoversSitePoint } from '../src/core/buildings.ts';
-import { maskToRects } from '../src/core/rects.ts';
+import { traceMask } from '../src/core/trace.ts';
+import { applyTidyPlan, planTidyFloor, walkwayFromTrace } from '../src/core/walkways.ts';
 
 /**
  * "Demo Crescent Lane" (plan 05): a curved market street with angled shops and a rotated two-floor
@@ -11,7 +12,7 @@ import { maskToRects } from '../src/core/rects.ts';
  *
  * Site (60 × 44):
  *   - Crescent Lane: 108° arc (centre 30, 15; radius 17) sweeping across the south from WSW (144°)
- *     to ESE (36°), built from 7 rotated walkway segments (6 × 3).
+ *     to ESE (36°), one curved walkway (a 3-wide band).
  *   - Outer shops: 9 rotated rooms (4 × 3) along the outer rim (radius 22), facing the lane.
  *   - Inner kiosks: 4 rotated stall rooms (2 × 2) along the inner rim (radius 12.5).
  *   - Lane map: on-site screen at (13, 21) near the west start of the lane.
@@ -49,6 +50,12 @@ const INNER_STALLS: { label: string; color: string }[] = [
   { label: 'Post Stand', color: '#6b93b8' },
 ];
 
+/** Point on the arc around (ARC_CX, ARC_CY) at the given angle and radius. */
+function arcPoint(angleDeg: number, radius: number): [number, number] {
+  const rad = (angleDeg * Math.PI) / 180;
+  return [ARC_CX + radius * Math.cos(rad), ARC_CY + radius * Math.sin(rad)];
+}
+
 /** Point on the arc around (ARC_CX, ARC_CY) and its tangent rotation in degrees clockwise. */
 function arcPose(angleDeg: number, radius: number) {
   const rad = (angleDeg * Math.PI) / 180;
@@ -83,18 +90,24 @@ export function demoCrescentLane(): MapData {
   const addCentered = (floor: Floor, type: BlockType, cx: number, cy: number, w: number, h: number, extra: Partial<Block> = {}) =>
     add(floor, type, Math.round(cx - w / 2), Math.round(cy - h / 2), w, h, extra);
 
-  // ── Crescent Lane: 7 rotated walkway segments (6 × 3) following the 108° curve.
-  const laneCount = 7;
-  for (let i = 0; i < laneCount; i++) {
-    const angle = 144 - (i * 108) / (laneCount - 1);
-    const { cx, cy, rotation } = arcPose(angle, LANE_R);
-    addCentered(site, 'walkway', cx, cy, 6, 3, {
+  // ── Crescent Lane: one curved walkway, a 3-wide band along the 108° arc (plus a little past each end).
+  {
+    const pts: [number, number][] = [];
+    const steps = 24;
+    const from = 154, to = 26;
+    for (let i = 0; i <= steps; i++) pts.push(arcPoint(from - ((from - to) * i) / steps, LANE_R + 1.5));
+    for (let i = steps; i >= 0; i--) pts.push(arcPoint(from - ((from - to) * i) / steps, LANE_R - 1.5));
+    const x0 = Math.floor(Math.min(...pts.map((p) => p[0])));
+    const y0 = Math.floor(Math.min(...pts.map((p) => p[1])));
+    const w = Math.ceil(Math.max(...pts.map((p) => p[0]))) - x0;
+    const h = Math.ceil(Math.max(...pts.map((p) => p[1]))) - y0;
+    add(site, 'walkway', x0, y0, w, h, {
       color: '#cfc5b0',
       height: 0.06,
-      rotation,
-      ...(i === 0
-        ? { label: 'Crescent Lane', description: 'Curved market walkway lined with small craft shops and stalls.' }
-        : { label: '' }),
+      shape: 'custom',
+      points: pts.map(([px, py]) => [(px - x0) / w, (py - y0) / h]),
+      label: 'Crescent Lane',
+      description: 'Curved market walkway lined with small craft shops and stalls.',
     });
   }
 
@@ -145,12 +158,12 @@ export function demoCrescentLane(): MapData {
   add(hall1, 'walkway', 0, 0, 16, 12, { label: 'Upper hall' });
   add(hall1, 'room', 1, 0, 5, 3, { label: 'Gallery', color: '#9a7fbf', height: 3.4 });
   add(hall1, 'room', 7, 0, 5, 3, { label: 'Reading Room', color: '#5fa8a0', height: 3.4 });
-  add(hall1, 'room', 12, 3, 4, 5, { label: 'Loom Loft', color: '#c98b6b', height: 3.4 });
+  add(hall1, 'room', 12, 0, 4, 8, { label: 'Loom Loft', color: '#c98b6b', height: 3.4 });
   add(hall1, 'room', 6, 9, 6, 3, { label: 'Roof Terrace', color: '#bf6c7a', height: 2.2 });
   add(hall1, 'stairs', 1, 7, 2, 3, { label: 'Hall stairs', linkId: hallStairs });
   add(hall1, 'elevator', 1, 4, 2, 2, { label: 'Hall lift', linkId: hallLift });
 
-  // ── Site walkway fill: cover all non-block site cells outside Lantern Hall's rotated footprint.
+  // ── Site walkway fill: one walkway shape per connected area of free site cells outside Lantern Hall's rotated footprint.
   const map: MapData = {
     id: randomUUID(),
     name: 'Demo Crescent Lane',
@@ -162,7 +175,7 @@ export function demoCrescentLane(): MapData {
 
   const used = Array.from({ length: SITE_H }, () => Array<boolean>(SITE_W).fill(false));
   for (const b of blocks) {
-    if (b.floorId !== site.id || b.type === 'walkway') continue;
+    if (b.floorId !== site.id) continue; // the lane counts as used too, so the fill goes around it
     const full = blockCellFull(b, site);
     const { x0, y0, x1, y1 } = blockCellBounds(b);
     for (let y = Math.max(0, y0); y < Math.min(SITE_H, y1); y++) {
@@ -174,9 +187,10 @@ export function demoCrescentLane(): MapData {
   const fillMask = used.map((row, y) =>
     row.map((u, x) => !u && !floorCoversSitePoint(map, hallG, x + 0.5, y + 0.5)),
   );
-  for (const r of maskToRects(fillMask)) {
-    add(site, 'walkway', r.x, r.y, r.w, r.h, { label: '' });
-  }
+  for (const t of traceMask(fillMask)) blocks.push(walkwayFromTrace(site.id, randomUUID(), t));
+
+  // Tidy every floor, as the editor's Tidy walkways does: one walkway per open area, none under rooms.
+  for (const f of map.floors) applyTidyPlan(map, planTidyFloor(f, map.blocks.filter((b) => b.floorId === f.id), map));
 
   return map;
 }

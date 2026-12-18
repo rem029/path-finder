@@ -5,11 +5,10 @@
  * Pure: no store, no DOM.
  */
 import type { Block, Floor, MapData } from './types.ts';
-import { isConnector, TYPE_DEFAULTS } from './types.ts';
-import { cellTouchesFloor, floorContains } from './shape.ts';
-import { blockCellBounds, blockCellFull, blockCellTest, blockRotation, floorTrims, pointInPolygon, radiiOf, shapeOf, trimsTo, type Pt } from './blockShape.ts';
+import { TYPE_DEFAULTS } from './types.ts';
+import { cellTouchesFloor } from './shape.ts';
+import { blockCellBounds, blockCellFull, blockRotation, pointInPolygon, radiiOf, shapeOf, type Pt } from './blockShape.ts';
 import { buildingOf, buildingRotation, floorsIn, floorWorldRect, fromSite } from './buildings.ts';
-import { roomDoor } from './walls.ts';
 import { maskToRects } from './rects.ts';
 import { traceMask, type TracedComponent } from './trace.ts';
 
@@ -156,83 +155,8 @@ function analyzeFloor(floor: Floor, blocks: Block[], map?: MapData): FloorAnalys
     }
   }
 
-  // 3. Walled rooms: keep the 1-cell ring outside each walled room bare, except its door cells.
+  // Walled rooms get walkway right up to their walls: the room walls already make routes use the door.
   const keptClear = baseClear.map((row) => [...row]);
-  const walledRooms = blocks.filter((b) => b.type === 'room' && b.walls);
-  if (walledRooms.length) {
-    // Evaluate room doors against the walkable mask Tidy is about to produce (before clearing room rings).
-    const baseWalkable = new Uint8Array(W * H);
-    const cand = makeGrid(W, H);
-    for (let y = 0; y < H; y++)
-      for (let x = 0; x < W; x++) cand[y][x] = touches[y][x] && !covered[y][x] && !baseClear[y][x];
-    dropSmallPatches(cand, floor.walkwayMinGap ?? 0);
-    const trimFloor = floorTrims(floor);
-    for (let y = 0; y < H; y++)
-      for (let x = 0; x < W; x++) {
-        if (cand[y][x] && (!trimFloor || floorContains(floor, x + 0.5, y + 0.5))) {
-          baseWalkable[y * W + x] = 1;
-        }
-      }
-    for (const b of blocks) {
-      if (b.type === 'walkway' && !isPlainWalkway(b)) {
-        const covers = blockCellTest(b, floor);
-        const trim = trimsTo(b, floor);
-        const plainRect = shapeOf(b) === 'rect' && radiiOf(b).every((r) => r <= 0) && blockRotation(b) === 0;
-        const { x0, y0, x1, y1 } = blockCellBounds(b);
-        for (let y = Math.max(0, y0); y < Math.min(H, y1); y++)
-          for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) {
-            if (!covers(x, y)) continue;
-            if (plainRect && (covered[y][x] || baseClear[y][x])) continue;
-            if (!trim || floorContains(floor, x + 0.5, y + 0.5)) baseWalkable[y * W + x] = 1;
-          }
-      } else if (isConnector(b.type)) {
-        const covers = blockCellTest(b, floor);
-        const { x0, y0, x1, y1 } = blockCellBounds(b);
-        for (let y = Math.max(0, y0); y < Math.min(H, y1); y++)
-          for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) {
-            if (covers(x, y)) baseWalkable[y * W + x] = 1;
-          }
-      }
-    }
-    for (const b of blocks) {
-      if (b.type !== 'obstacle' && b.type !== 'wall') continue;
-      const covers = blockCellTest(b, floor);
-      const { x0, y0, x1, y1 } = blockCellBounds(b);
-      for (let y = Math.max(0, y0); y < Math.min(H, y1); y++)
-        for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) {
-          if (covers(x, y)) baseWalkable[y * W + x] = 0;
-        }
-    }
-
-    const ringCells = new Set<number>();
-    const doorCells = new Set<number>();
-    for (const rm of walledRooms) {
-      const covers = blockCellTest(rm, floor);
-      const { x0, y0, x1, y1 } = blockCellBounds(rm);
-      const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0);
-      const cx1 = Math.min(W, x1), cy1 = Math.min(H, y1);
-      const inside = new Set<number>();
-      for (let y = cy0; y < cy1; y++)
-        for (let x = cx0; x < cx1; x++) if (covers(x, y)) inside.add(y * W + x);
-      for (const idx of inside) {
-        const x = idx % W, y = Math.floor(idx / W);
-        for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
-          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-          const ni = ny * W + nx;
-          if (!inside.has(ni)) ringCells.add(ni);
-        }
-      }
-      const door = roomDoor(rm, blocks, floor, baseWalkable);
-      if (door) {
-        for (const c of door.cells) {
-          if (c.x >= 0 && c.y >= 0 && c.x < W && c.y < H) doorCells.add(c.y * W + c.x);
-        }
-      }
-    }
-    for (const idx of ringCells) {
-      if (!doorCells.has(idx)) keptClear[Math.floor(idx / W)][idx % W] = true;
-    }
-  }
 
   const blocked = makeGrid(W, H);
   for (let y = 0; y < H; y++)

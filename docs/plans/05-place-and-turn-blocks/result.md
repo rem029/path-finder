@@ -63,8 +63,33 @@ Plan: [plan.md](plan.md). Demo: "Demo Crescent Lane", `/v/demo-crescent-lane`. B
   pinned to the top when the selection fills the view.
 - Shift flipping Snap while dragging the rotate gizmo is built but was not tested by hand.
 
+## Step 9: design review (2026-12-18)
+
+The impeccable critique of the editor scored 25/40 (snapshot in `poc/.impeccable/critique/`, not in git).
+All five issues it found were fixed:
+- The quick bar keeps clear of the view cube (moves left of it, or below it), and the cube is drawn above
+  the bar (`quickBar.ts` `position()`, `.view-cube` z-index 12).
+- Draw / Drag in the bottom bar is only filled while a block is being placed; otherwise the chosen one is
+  shown quietly, so it no longer looks like the current tool (`palette.ts` `syncMode()`).
+- A pan glides at most 1200 px/s (was 2500), and a "Show map" button appears when the map is fully out of
+  view; it fits the map back (`cameraController.ts`, `viewport.ts` `syncShowMap()`).
+- On touch or narrow screens the editor's keyboard hint strip is hidden, and the bottom bar stays on one
+  row (names shrink, the block name goes icon-only under 560px) instead of wrapping or being cut off.
+- Escape closes an open Show or Labels menu first (focus goes back to its button) instead of clearing
+  the selection.
+- The automated detector ran on the source files only (0 findings); it could not run on the live page
+  (the browser can't reach the container's localhost).
+
+## Walkway fix (2026-12-18, after step 9)
+
+- Tidy no longer keeps a bare 1-cell strip outside walled rooms (it cut 2-wide halls between walled rooms into
+  unreachable pieces). Walkway now runs up to room walls; the walls still make routes use the door.
+- Demo Crescent Lane: the lane is one curved walkway (was 7 turned pieces) and the seed runs Tidy on every floor, so
+  each open area is one walkway (was 71 on the site). Loom Loft on 1F now fills the corner that no route reached.
+
 ## Left for later
 
-- Step 9: design review of the editor UI with the impeccable plugin (includes the quick bar overlapping
-  the view cube when pinned to the top).
+- From the review, not fixed: "228 overlapping" on the site floor reads like an error; "Persp" is jargon;
+  the palette number keys don't follow the list order; a click on a room on another floor selects the
+  floor first; keyboard focus doesn't move to the quick bar on selection.
 - Plan 06 (builder mode) has open questions.

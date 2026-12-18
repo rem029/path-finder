@@ -23,6 +23,10 @@ export class Viewport {
   private sun: THREE.DirectionalLight;
   private clock = new THREE.Clock();
   private host: HTMLElement;
+  private showMapBtn: HTMLButtonElement;
+  private mapBox = new THREE.Box3();
+  private frustum = new THREE.Frustum();
+  private projScreenMatrix = new THREE.Matrix4();
 
   constructor(host: HTMLElement) {
     this.host = host;
@@ -51,6 +55,15 @@ export class Viewport {
     this.scene.add(this.mapView.root, this.routeView.group);
 
     this.cam = new CameraController(canvas);
+    this.showMapBtn = document.createElement('button');
+    this.showMapBtn.type = 'button';
+    this.showMapBtn.className = 'show-map-chip';
+    this.showMapBtn.textContent = 'Show map';
+    this.showMapBtn.hidden = true;
+    this.showMapBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.showMapBtn.addEventListener('click', () => this.frameAll(true));
+    (host.querySelector('#viewport-stack') ?? host).prepend(this.showMapBtn);
+    this.cam.onChange = () => this.syncShowMap();
     this.cube = new ViewCube(this.cam);
     host.appendChild(this.cube.el);
     this.cube.onFrame = () => this.frameAll(true);
@@ -75,6 +88,8 @@ export class Viewport {
       applyTheme(theme, { ui: false, target: this.host });
       this.cube.retheme();
       this.mapView.rebuild();
+      this.mapBox = this.mapView.buildingBox();
+      this.syncShowMap();
       this.fitShadows();
       this.tools.sync();
       if (store.route) this.routeView.show(store.route);
@@ -185,8 +200,13 @@ export class Viewport {
         this.syncLabelsMenu();
       }
     });
-    this.labelsMenu.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { this.labelsMenu.hidden = true; this.syncLabelsMenu(); btn.focus(); }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !this.labelsMenu.hidden) {
+        e.stopPropagation();
+        this.labelsMenu.hidden = true;
+        this.syncLabelsMenu();
+        btn.focus();
+      }
     });
     this.syncLabelsMenu();
   }
@@ -240,7 +260,13 @@ export class Viewport {
     document.addEventListener('pointerdown', (e) => {
       if (!this.showMenu.hidden && !this.showMenu.contains(e.target as Node) && e.target !== btn) close();
     });
-    this.showMenu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { close(); btn.focus(); } });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !this.showMenu.hidden) {
+        e.stopPropagation();
+        close();
+        btn.focus();
+      }
+    });
     this.syncShowMenu();
   }
 
@@ -317,6 +343,19 @@ export class Viewport {
     else if (sel?.kind === 'building') store.focus('building', sel.id);
     else if (sel?.kind === 'floor') store.focus('floor', sel.id);
     else if (store.activeFloorId) store.focus('floor', store.activeFloorId);
+  }
+
+  /** Shows the "Show map" chip only when the map bounding box is completely outside the view. */
+  private syncShowMap() {
+    let out = false;
+    if (!this.mapBox.isEmpty()) {
+      const cam = this.cam.camera;
+      this.projScreenMatrix.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      this.frustum.setFromProjectionMatrix(this.projScreenMatrix);
+      out = !this.frustum.intersectsBox(this.mapBox);
+    }
+    const hide = !out;
+    if (this.showMapBtn.hidden !== hide) this.showMapBtn.hidden = hide;
   }
 
   /** Keeps the shadow camera wrapped around the building. */
