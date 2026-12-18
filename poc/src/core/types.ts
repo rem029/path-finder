@@ -305,6 +305,20 @@ export const TYPE_DEFAULTS: Record<BlockType, { color: string; height: number; l
   doorway: { color: '#c9a46a', height: 0.1, label: 'Doorway' },
 };
 
+/** Default footprint (width × depth in grid cells) when a block is dragged from the bottom bar onto a floor. */
+export const DROP_SIZE: Record<BlockType, { w: number; h: number }> = {
+  room: { w: 4, h: 3 },
+  walkway: { w: 6, h: 2 },
+  obstacle: { w: 2, h: 2 },
+  stairs: { w: 2, h: 3 },
+  escalator: { w: 2, h: 4 },
+  kiosk: { w: 1, h: 1 },
+  marker: { w: 1, h: 1 },
+  wall: { w: 4, h: 1 },
+  elevator: { w: 2, h: 2 },
+  doorway: { w: 2, h: 1 },
+};
+
 /** Places people can start a route from: rooms, markers and on-site screens. */
 export const isStartPoint = (t: BlockType) => t === 'room' || t === 'marker' || t === 'kiosk';
 /** Destinations visitors can look up: rooms and markers. */

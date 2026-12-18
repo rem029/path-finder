@@ -53,8 +53,8 @@ viewport.tools.onPlayPick = (id) => play.pick(id);
 const inspector = store.readOnly ? null : new Inspector($('inspector'));
 if (!store.readOnly) {
   new Hierarchy($('hierarchy'));
-  new Palette($('palette'), $('hint'));
-  $('viewport').append(new TidyBadge(viewport.mapView).el);
+  new Palette($('palette'), $('hint'), viewport.tools);
+  $('viewport-stack').prepend(new TidyBadge(viewport.mapView).el);
 } else {
   const coarse = window.matchMedia('(pointer: coarse)').matches;
   $('hint').textContent = coarse

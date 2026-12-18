@@ -1,4 +1,4 @@
-import { TYPE_DEFAULTS, isPoint, type Block } from '../core/types.ts';
+import { DROP_SIZE, TYPE_DEFAULTS, isPoint, type Block, type BlockType, type Floor } from '../core/types.ts';
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { blockCellBounds, blockRotation, normalizeRotation } from '../core/blockShape.ts';
@@ -227,21 +227,85 @@ export class EditorTools {
     return new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   }
 
-  /** Grid cell under the cursor on the active floor, or null when off the floor. */
-  private cellAt(e: PointerEvent | MouseEvent, clamp = false): THREE.Vector2 | null {
-    const floor = store.activeFloor();
-    if (!floor) return null;
+  /** Unclamped grid cell under the cursor on a floor's elevation plane, or null if the ray misses it. */
+  private planeCellAt(e: PointerEvent | MouseEvent, floor: Floor): THREE.Vector2 | null {
     this.ray.setFromCamera(this.ndc(e), this.cam.camera);
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -store.floorElevation(floor));
     const hit = this.ray.ray.intersectPlane(plane, new THREE.Vector3());
     if (!hit) return null;
     const local = this.view.toFloor(floor.id, hit);
-    let x = Math.floor(local.x), y = Math.floor(local.y);
+    return new THREE.Vector2(Math.floor(local.x), Math.floor(local.y));
+  }
+
+  /** Grid cell under the cursor on the active floor, or null when off the floor. */
+  private cellAt(e: PointerEvent | MouseEvent, clamp = false): THREE.Vector2 | null {
+    const floor = store.activeFloor();
+    if (!floor) return null;
+    const cell = this.planeCellAt(e, floor);
+    if (!cell) return null;
     if (clamp) {
-      x = THREE.MathUtils.clamp(x, 0, floor.gridW - 1);
-      y = THREE.MathUtils.clamp(y, 0, floor.gridH - 1);
-    } else if (x < 0 || y < 0 || x >= floor.gridW || y >= floor.gridH) return null;
-    return new THREE.Vector2(x, y);
+      cell.x = THREE.MathUtils.clamp(cell.x, 0, floor.gridW - 1);
+      cell.y = THREE.MathUtils.clamp(cell.y, 0, floor.gridH - 1);
+    } else if (cell.x < 0 || cell.y < 0 || cell.x >= floor.gridW || cell.y >= floor.gridH) return null;
+    return cell;
+  }
+
+  /**
+   * Shows a placement ghost on the active floor while dragging a block from the bottom bar.
+   * Returns the clamped grid rect when the pointer is over the floor, or null when off the floor
+   * or outside the scene (pass null to hide the ghost).
+   */
+  dragGhost(type: BlockType, e: PointerEvent | null): { x: number; y: number; w: number; h: number } | null {
+    if (!e) {
+      this.preview.visible = false;
+      return null;
+    }
+    const floor = store.activeFloor();
+    const floorObj = floor && this.view.floors.get(floor.id);
+    if (!floor || !floorObj) {
+      this.preview.visible = false;
+      return null;
+    }
+    const rect = this.dom.getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
+      this.preview.visible = false;
+      return null;
+    }
+    const over = document.elementFromPoint(e.clientX, e.clientY);
+    if (over && over !== this.dom && over.closest('.palette, .panel, .topbar, .block-menu, .shape-menu')) {
+      this.preview.visible = false;
+      return null;
+    }
+
+    const size = DROP_SIZE[type];
+    const w = Math.min(size.w, floor.gridW);
+    const h = Math.min(size.h, floor.gridH);
+    const height = Math.max(Math.min(TYPE_DEFAULTS[type].height, 1), 0.06);
+
+    const cell = this.cellAt(e, false);
+    if (cell) {
+      const x = Math.max(0, Math.min(floor.gridW - w, cell.x - Math.floor(w / 2)));
+      const y = Math.max(0, Math.min(floor.gridH - h, cell.y - Math.floor(h / 2)));
+      if (this.preview.parent !== floorObj.group) floorObj.group.add(this.preview);
+      this.preview.position.set(x, 0.01, y);
+      this.preview.scale.set(w, height, h);
+      (this.preview.material as THREE.MeshBasicMaterial).color.set(TYPE_DEFAULTS[type].color);
+      this.preview.visible = true;
+      return { x, y, w, h };
+    }
+
+    // Off the floor grid: show a red ghost on the floor's elevation plane so the user sees it can't drop here.
+    const raw = this.planeCellAt(e, floor);
+    if (!raw || Math.abs(raw.x) > floor.gridW + 200 || Math.abs(raw.y) > floor.gridH + 200) {
+      this.preview.visible = false;
+      return null;
+    }
+    if (this.preview.parent !== floorObj.group) floorObj.group.add(this.preview);
+    this.preview.position.set(raw.x - Math.floor(w / 2), 0.01, raw.y - Math.floor(h / 2));
+    this.preview.scale.set(w, height, h);
+    (this.preview.material as THREE.MeshBasicMaterial).color.set('#e5484d');
+    this.preview.visible = true;
+    return null;
   }
 
   private pickBlock(e: PointerEvent | MouseEvent): string | null {

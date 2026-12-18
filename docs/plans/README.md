@@ -14,7 +14,7 @@ Design notes for bigger changes, written before the code. Each plan is a folder,
 | 02 | [Details on every block](02-block-details/plan.md): title, description, images and more on any block, not only rooms | Done · [result](02-block-details/result.md) · demo souq |
 | 03 | [Multiple buildings](03-multiple-buildings/plan.md): everything is a block (layout → building → floor → blocks), per-floor heights, walls, elevators, links between buildings | Done · [result](03-multiple-buildings/result.md) · demo riverside campus |
 | 04 | [Build helpers](04-build-helpers/plan.md): tidy walkways with one button (fill gaps, remove walkway under blocks); show/hide blocks by type while editing | Done · [result](04-build-helpers/result.md) · demo build helpers |
-| 05 | [Place and turn blocks](05-place-and-turn-blocks/plan.md): rotate blocks and buildings freely or by step, drag blocks from the bottom bar, quick actions on a selected block, doorways inside a building make the door outside | Planned (questions answered) |
+| 05 | [Place and turn blocks](05-place-and-turn-blocks/plan.md): rotate blocks and buildings freely or by step, drag blocks from the bottom bar, quick actions on a selected block, doorways inside a building make the door outside | In progress (steps 1–4 built) |
 
 Suggested order: 01 → 04 → 02 → 03 (built as 01 → 02 → 04 → 03; all done). Build helpers are small and help with every map after them. Groups and details are small and self-contained. Buildings change the
 data model, the route finder and the visitor page, and are easier once groups exist, because a building's

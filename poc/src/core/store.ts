@@ -10,6 +10,7 @@ import { blockCellBounds, blockRotation, type PickableShape } from './blockShape
 import { ringShops, type RingOptions } from './ring.ts';
 
 export type Tool = 'hand' | 'move' | 'scale' | 'rotate' | 'draw';
+export type PlaceMode = 'draw' | 'drag';
 export type Mode = 'edit' | 'play';
 export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error';
 /** One block, several blocks (same floor), a group (acts like its blocks), a floor, or a building. */
@@ -53,6 +54,7 @@ export const SHOW_TYPES: { key: string; label: string; types: BlockType[] }[] = 
 ];
 const HIDDEN_TYPES = 'wayfinder:hidden-types';
 const ROTATE_SNAP = 'wayfinder:rotateSnap';
+const PLACE_MODE = 'wayfinder:placeMode';
 
 /** What Tidy walkways did, for the toast. */
 export interface TidyResult {
@@ -76,6 +78,12 @@ const CLIP_BLOCK = 'wayfinder:clip-block';
 const CLIP_PROPS = 'wayfinder:clip-props';
 const readClip = <T,>(key: string): T | null => {
   try { return JSON.parse(localStorage.getItem(key) ?? 'null') as T | null; } catch { return null; }
+};
+const readPlaceMode = (): PlaceMode => {
+  try {
+    const v = localStorage.getItem(PLACE_MODE);
+    return v === 'drag' || v === '"drag"' ? 'drag' : 'draw';
+  } catch { return 'draw'; }
 };
 /** Properties copied by "Copy properties": the look and outline, not the name, place or size. */
 const PROP_KEYS = ['color', 'height', 'shape', 'radius', 'turn', 'fit', 'points', 'holes', 'categoryId'] as const;
@@ -195,6 +203,8 @@ class Store extends Emitter<Events> {
   drawType: BlockType = 'room';
   /** Outline given to newly drawn blocks. */
   drawShape: PickableShape = 'rect';
+  /** How the bottom bar places blocks: draw a box on the floor, or drag from the bar. */
+  placeMode: PlaceMode = readPlaceMode();
   mode: Mode = 'edit';
   saveStatus: SaveStatus = 'saved';
   saveError = '';
@@ -444,6 +454,20 @@ class Store extends Emitter<Events> {
 
   setDrawShape(shape: PickableShape) {
     this.drawShape = shape;
+    this.emit('tool', this.tool);
+  }
+
+  setDrawType(type: BlockType) {
+    if (this.drawType === type) return;
+    this.drawType = type;
+    this.emit('tool', this.tool);
+  }
+
+  setPlaceMode(mode: PlaceMode) {
+    if (this.placeMode === mode) return;
+    this.placeMode = mode;
+    try { localStorage.setItem(PLACE_MODE, mode); } catch { /* ignore */ }
+    if (mode === 'drag' && this.tool === 'draw') this.tool = 'move';
     this.emit('tool', this.tool);
   }
 

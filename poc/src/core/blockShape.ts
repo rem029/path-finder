@@ -297,3 +297,51 @@ export function blockCellTest(b: Block, floor?: Floor | null): (x: number, y: nu
   const { outer, holes } = blockOutline(b, floor);
   return (x, y) => pointInPolygon(outer, x + 0.5, y + 0.5) && !holes.some((hh) => pointInPolygon(hh, x + 0.5, y + 0.5));
 }
+
+/** True when the segment a–b meets the axis-aligned box [x0, x1] × [y0, y1] (Liang–Barsky). */
+function segHitsRect(ax: number, ay: number, bx: number, by: number, x0: number, y0: number, x1: number, y1: number): boolean {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  const clip = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  return clip(-dx, ax - x0) && clip(dx, x1 - ax) && clip(-dy, ay - y0) && clip(dy, y1 - ay) && t0 <= t1;
+}
+
+/**
+ * Cells the block touches at all (any overlap with its outline). Obstacles and walls block these
+ * for routing, so routes keep clear of their tips and curves.
+ */
+export function blockCellTouch(b: Block, floor?: Floor | null): (x: number, y: number) => boolean {
+  if (isPlainBox(b, floor)) return () => true;
+  const { outer, holes } = blockOutline(b, floor);
+  if (outer.length < 3) return () => false;
+  const eps = 1e-6;
+  return (x, y) => {
+    const x0 = x + eps, y0 = y + eps, x1 = x + 1 - eps, y1 = y + 1 - eps;
+    const hit =
+      pointInPolygon(outer, x0, y0) ||
+      pointInPolygon(outer, x1, y0) ||
+      pointInPolygon(outer, x0, y1) ||
+      pointInPolygon(outer, x1, y1) ||
+      outer.some(([px, py]) => px > x0 && px < x1 && py > y0 && py < y1) ||
+      outer.some((a, i) => {
+        const c = outer[(i + 1) % outer.length];
+        return segHitsRect(a[0], a[1], c[0], c[1], x0, y0, x1, y1);
+      });
+    if (!hit) return false;
+    return !holes.some((hh) =>
+      pointInPolygon(hh, x0, y0) && pointInPolygon(hh, x1, y0) &&
+      pointInPolygon(hh, x0, y1) && pointInPolygon(hh, x1, y1),
+    );
+  };
+}

@@ -2,7 +2,7 @@ import { isConnector, isStartPoint, visitorRole } from './types.ts';
 import type { Block, BlockType, Floor, MapData } from './types.ts';
 import { blockSiteRect, buildingOf, floorPlacement, toSite } from './buildings.ts';
 import { floorContains } from './shape.ts';
-import { blockCellBounds, blockCellTest, isPlainBox, trimsTo } from './blockShape.ts';
+import { blockCellBounds, blockCellTest, blockCellTouch, isPlainBox, trimsTo } from './blockShape.ts';
 import { roomDoor } from './walls.ts';
 
 export interface RouteOptions {
@@ -63,7 +63,7 @@ interface VerticalLink {
   cost: number;
 }
 
-/** Builds per-floor walkability grids: walkways and connectors are walkable, obstacles always block. */
+/** Builds per-floor walkability grids: walkways and connectors are walkable, obstacles and walls block every cell they touch. */
 function buildGrids(map: MapData, blocks: Block[]) {
   const grids = new Map<string, FloorGrid>();
   let offset = 0;
@@ -77,12 +77,12 @@ function buildGrids(map: MapData, blocks: Block[]) {
     offset += size;
   });
 
-  // Only cells whose centre is inside the block's drawn outline (round corners, ovals…) count.
-  const paint = (b: Block, fn: (g: FloorGrid, i: number) => void) => {
+  // Walkways and connectors use the centre rule (`blockCellTest`); obstacles and walls pass `blockCellTouch`.
+  const paint = (b: Block, fn: (g: FloorGrid, i: number) => void, test = blockCellTest) => {
     const g = grids.get(b.floorId);
     if (!g) return;
     const { gridW, gridH } = g.floor;
-    const covers = blockCellTest(b, g.floor);
+    const covers = test(b, g.floor);
     const { x0, y0, x1, y1 } = blockCellBounds(b);
     for (let y = Math.max(0, y0); y < Math.min(gridH, y1); y++)
       for (let x = Math.max(0, x0); x < Math.min(gridW, x1); x++) if (covers(x, y)) fn(g, y * gridW + x);
@@ -99,7 +99,7 @@ function buildGrids(map: MapData, blocks: Block[]) {
     }
     if (isConnector(b.type)) paint(b, (g, i) => { g.walkable[i] = 1; g.connector[i] = bi + 1; });
   });
-  blocks.forEach((b) => (b.type === 'obstacle' || b.type === 'wall') && paint(b, (g, i) => { g.walkable[i] = 0; g.connector[i] = 0; }));
+  blocks.forEach((b) => (b.type === 'obstacle' || b.type === 'wall') && paint(b, (g, i) => { g.walkable[i] = 0; g.connector[i] = 0; }, blockCellTouch));
   return { grids, total: offset };
 }
 
