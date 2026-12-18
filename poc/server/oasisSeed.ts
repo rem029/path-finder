@@ -1,16 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import type { Block, BlockType, Category, Floor, MapData } from '../src/core/types.ts';
+import type { Block, BlockType, Building, Category, Floor, FloorShape, MapData } from '../src/core/types.ts';
 import { DEFAULT_SETTINGS, TYPE_DEFAULTS } from '../src/core/types.ts';
+import { blockSiteRect } from '../src/core/buildings.ts';
 import { maskToRects } from '../src/core/rects.ts';
 import { blockCellFull } from '../src/core/blockShape.ts';
 import { cellTouchesFloor, floorContains } from '../src/core/shape.ts';
-import type { FloorShape } from '../src/core/types.ts';
 
 /**
- * "Demo oasis": an oval mall wrapped around an indoor theme park.
- *   G   the theme park fills the middle; promenade around it; entrances and food in the outer ring
- *   1F–4F  a ring of curved shops around the open middle, so the park shows through the hole
- *   (no shops in the middle above G)
+ * "Demo oasis": an oval mall wrapped around an indoor theme park, with a rooftop garden and an adjacent hotel.
+ *   G              the theme park fills the middle (two thick drop towers rise through the open middle into the 5F garden);
+ *                  promenade around it; entrances, food and hotel doorway in the outer ring
+ *   1F–4F          a ring of curved shops around the open middle, so the park shows through the hole
+ *   5F             full oval: tall private residences around the ring, with a public Central garden in the middle
+ *                  reached from East lift and West stairs via Garden path corridors
+ *   Palm Court Hotel  separate building beside the upper-left edge of the oval (G (lobby) with tall Hotel tower,
+ *                  Hotel reception and a linked Hotel entrance doorway into mall G)
  * Layout only; every name is made up.
  */
 const W = 86, H = 68, CX = 43, CY = 34;
@@ -62,10 +66,14 @@ const BLURB: Record<string, string[]> = {
 
 /** [name, category, w, h, height, brand?] */
 type Item = [string, string, number, number, number, string?];
+/** Rides at least this tall reach up into the 5F garden. */
+const TOWER_HEIGHT = 30;
 
 // Park on G: target positions in oval-local units, so the layout follows the oval.
 const G_PARK: [Item, number, number][] = [
-  [['Sky Tower', 'Rides', 10, 10, 28], 0, -1],
+  // Two thick drop towers rise through the open middle of every ring floor up into the 5F garden.
+  [['Sky Tower', 'Rides', 6, 6, 36], 10, 0],
+  [['Desert Drop', 'Rides', 6, 6, 36], -10, 0],
   [['Sandstorm Coaster', 'Rides', 12, 11, 12], -20, 1],
   [['Falcon Launch', 'Rides', 4, 13, 7], -11, 3],
   [['Star Dome', 'Attractions', 6, 6, 4.5], -15, -10],
@@ -123,21 +131,56 @@ const STORE_FLOORS: { name: string; items: Item[] }[] = [
   ] },
 ];
 
-/** Every floor from 1F up: shops in a ring; `gap` is open concourse between neighbours (in frontage units). */
+/** Every floor from 1F to 4F: shops in a ring; `gap` is open concourse between neighbours (in frontage units). */
 const RING_FLOORS = [{ name: '1F · Family fun', items: F1_ITEMS, gap: 4 }, ...STORE_FLOORS.map((f) => ({ ...f, gap: 0 }))];
+
+// 5F rooftop garden destinations and features in oval-local (u, v) units.
+const F5_ROOMS: { item: Item; u: number; v: number; color?: string; description: string }[] = [
+  {
+    item: ['Garden lawn', 'Attractions', 8, 6, 0.3, ''],
+    u: 0, v: -6, color: '#6fa85b',
+    description: 'Open rooftop lawn with shaded benches overlooking the central garden.',
+  },
+  {
+    item: ['Garden kiosk', 'Restaurants', 5, 4, 3.2, ''],
+    u: 0, v: 7,
+    description: 'Coffee, cold drinks and light bites in the rooftop garden.',
+  },
+];
+const F5_OBSTACLES: { label: string; w: number; h: number; height: number; color: string; u: number; v: number }[] = [
+  { label: 'West planter', w: 6, h: 4, height: 0.8, color: '#4f8a4b', u: -18, v: -5 },
+  { label: 'East planter', w: 6, h: 4, height: 0.8, color: '#4f8a4b', u: 18, v: 5 },
+  { label: 'North planter', w: 7, h: 3, height: 0.7, color: '#5c9452', u: 12, v: -9 },
+  { label: 'South planter', w: 7, h: 3, height: 0.7, color: '#5c9452', u: -12, v: 9 },
+  { label: 'Central bed', w: 5, h: 3, height: 0.6, color: '#689e5a', u: 0, v: 0 },
+];
 
 export function demoOasis(): MapData {
   const cats: Category[] = CATS.map((c) => ({ ...c, id: randomUUID() }));
   const catOf = (n: string) => cats.find((c) => c.name === n)!;
   const blocks: Block[] = [];
-  // Smooth outlines: the oval building; 1F–4F a donut hole over the park.
+  // Smooth outlines: the oval building; 1F–4F a donut hole over the park; 5F a full oval again.
   const oval = (hole?: Partial<FloorShape>): FloorShape => ({
     kind: 'oval', cx: CX, cy: CY, w: OUTER.a * 2, h: OUTER.b * 2, rotation: (TILT * 180) / Math.PI, radius: 0,
     holeW: 0, holeH: 0, holeX: 0, holeY: 0, ...hole,
   });
-  const shapes = [oval(), ...RING_FLOORS.map(() => oval({ holeW: PARK.a * 2, holeH: PARK.b * 2 }))];
-  const floors: Floor[] = ['G · Theme park', ...RING_FLOORS.map((f) => f.name)]
-    .map((name, level) => ({ id: randomUUID(), name, level, gridW: W, gridH: H, visible: true, shape: shapes[level] }));
+  const mallShapes = [oval(), ...RING_FLOORS.map(() => oval({ holeW: PARK.a * 2, holeH: PARK.b * 2 })), oval()];
+  const mallFloors: Floor[] = ['G · Theme park', ...RING_FLOORS.map((f) => f.name), '5F · Residences & garden']
+    .map((name, level) => ({ id: randomUUID(), name, level, gridW: W, gridH: H, visible: true, shape: mallShapes[level] }));
+
+  // Palm Court Hotel: stands beside the upper-left edge of the oval; only its east doorway cells kiss the oval.
+  const hotel: Building = { id: randomUUID(), name: 'Palm Court Hotel', x: -1, y: 14, turn: 0, elevation: 0 };
+  const hotelG: Floor = {
+    id: randomUUID(), name: 'G', level: 0, gridW: 12, gridH: 10,
+    visible: true, buildingId: hotel.id, walls: true,
+  };
+  const floors: Floor[] = [...mallFloors, hotelG];
+  const map: MapData = {
+    id: randomUUID(), name: 'Demo oasis',
+    settings: { ...DEFAULT_SETTINGS, floorHeight: 5, categories: cats },
+    buildings: [hotel],
+    floors, blocks,
+  };
   let blurbN = 0;
   const add = (floorId: string, type: BlockType, x: number, y: number, w: number, h: number, extra: Partial<Block> = {}) => {
     const b: Block = { id: randomUUID(), floorId, type, x, y, w, h, ...TYPE_DEFAULTS[type], linkId: null, direction: 'both', ...extra };
@@ -197,10 +240,10 @@ export function demoOasis(): MapData {
   };
   const onEllipse = (e: { a: number; b: number }, t: number, k = 1) => world(e.a * k * Math.cos(t), e.b * k * Math.sin(t));
 
-  /** A curved shop: the band between the promenade and the outer wall, from arc length s0 to s1. */
-  const sector = (s0: number, s1: number) => {
+  /** A curved ring block between `innerE` (promenade or park edge) and the outer wall, from arc length s0 to s1. */
+  const sector = (s0: number, s1: number, innerE = BALCONY) => {
     const n = Math.max(2, Math.ceil((s1 - s0) / 0.8));
-    const inner = Array.from({ length: n + 1 }, (_, i) => onEllipse(BALCONY, tAtS(s0 + ((s1 - s0) * i) / n)));
+    const inner = Array.from({ length: n + 1 }, (_, i) => onEllipse(innerE, tAtS(s0 + ((s1 - s0) * i) / n)));
     // A touch past the wall: the block is trimmed exactly to the floor outline.
     const outer = Array.from({ length: n + 1 }, (_, i) => onEllipse(OUTER, tAtS(s1 - ((s1 - s0) * i) / n), 1.03));
     const pts = [...inner, ...outer];
@@ -213,21 +256,39 @@ export function demoOasis(): MapData {
     };
   };
 
-  // Connectors, identical on every floor, cut into the ring at fixed places.
+  // Connectors cut into the ring at fixed places; only East lift and West stairs continue up to 5F.
   const links = [
-    { label: 'North escalator (up)', type: 'escalator' as const, span: 3, deg: 262, direction: 'up' as const },
-    { label: 'North escalator (down)', type: 'escalator' as const, span: 3, deg: 271, direction: 'down' as const },
-    { label: 'South escalator (up)', type: 'escalator' as const, span: 3, deg: 82, direction: 'up' as const },
-    { label: 'South escalator (down)', type: 'escalator' as const, span: 3, deg: 91, direction: 'down' as const },
-    { label: 'East lift', type: 'escalator' as const, span: 3.5, deg: 335, direction: 'both' as const, color: '#3fa7a0' },
-    { label: 'West stairs', type: 'stairs' as const, span: 3.5, deg: 165, direction: 'both' as const },
+    { label: 'North escalator (up)', type: 'escalator' as const, span: 3, deg: 262, direction: 'up' as const, toTop: false },
+    { label: 'North escalator (down)', type: 'escalator' as const, span: 3, deg: 271, direction: 'down' as const, toTop: false },
+    { label: 'South escalator (up)', type: 'escalator' as const, span: 3, deg: 82, direction: 'up' as const, toTop: false },
+    { label: 'South escalator (down)', type: 'escalator' as const, span: 3, deg: 91, direction: 'down' as const, toTop: false },
+    { label: 'East lift', type: 'elevator' as const, span: 3.5, deg: 335, direction: 'both' as const, color: '#3fa7a0', toTop: true },
+    { label: 'West stairs', type: 'stairs' as const, span: 3.5, deg: 165, direction: 'both' as const, toTop: true },
   ].map((c) => ({ ...c, s: sAtDeg(c.deg), linkId: randomUUID() }));
   /** Free stretches of ring between connectors, as [start, end] arc lengths (end may pass RING). */
-  const slots = links.map((c) => [c.s - c.span / 2, c.s + c.span / 2]).sort((p, q) => p[0] - q[0]);
-  const freeArcs = slots.map((sl, i) => {
-    const next = slots[(i + 1) % slots.length];
-    return [sl[1], next[0] + (i === slots.length - 1 ? RING : 0)] as [number, number];
+  const arcsBetween = (list: typeof links, pad = 0) => {
+    const slots = list.map((c) => [c.s - c.span / 2 - pad, c.s + c.span / 2 + pad]).sort((p, q) => p[0] - q[0]);
+    return slots.map((sl, i) => {
+      const next = slots[(i + 1) % slots.length];
+      return [sl[1], next[0] + (i === slots.length - 1 ? RING : 0)] as [number, number];
+    });
+  };
+  const freeArcs = arcsBetween(links);
+  const topLinks = links.filter((c) => c.toTop);
+  const TOP_CORRIDOR_PAD = 1.5; // extra arc width on each side so both 5F Garden path corridors stay wide
+  const topArcs = arcsBetween(topLinks, TOP_CORRIDOR_PAD);
+
+  // Palm Court Hotel G (lobby): tall tower in back, reception desk, lobby walkways and east entrance doorway.
+  const hotelDoorLink = randomUUID();
+  add(hotelG.id, 'obstacle', 0, 0, 7, 5, { label: 'Hotel tower', height: 45, color: '#7d8a99' });
+  add(hotelG.id, 'room', 7, 0, 5, 5, {
+    label: 'Hotel reception', categoryId: catOf('Services').id, color: catOf('Services').color, height: 3.5,
+    brand: '', description: 'Palm Court Hotel front desk, guest check-in and concierge.',
   });
+  add(hotelG.id, 'walkway', 0, 5, 12, 3, { label: 'Hotel lobby' });
+  add(hotelG.id, 'walkway', 0, 8, 11, 2, { label: 'Hotel lobby' });
+  const hotelDoor = add(hotelG.id, 'doorway', 11, 8, 1, 2, { label: 'Hotel entrance', linkId: hotelDoorLink });
+  const hotelDoorSite = blockSiteRect(map, hotelG, hotelDoor);
 
   const room = (floorId: string, [name, c, , , height, brand]: Item, x: number, y: number, w: number, h: number, i: number, extra: Partial<Block> = {}) => {
     const cat = catOf(c);
@@ -239,7 +300,10 @@ export function demoOasis(): MapData {
     });
   };
 
-  floors.forEach((floor, fi) => {
+  const topIndex = mallFloors.length - 1;
+  /** G rides tall enough to reach the 5F garden (5 storeys of 5 m, plus a top above the garden). */
+  const towers: Block[] = [];
+  mallFloors.forEach((floor, fi) => {
     // Walkways reach every cell that touches the floor (trimmed smoothly at the outline).
     const onFloor = (x: number, y: number) => [[0.02, 0.02], [0.98, 0.02], [0.02, 0.98], [0.98, 0.98]].every(([a, b]) => floorContains(floor, x + a, y + b));
     const walkZone: Zone = (x, y) => cellTouchesFloor(floor, x, y);
@@ -249,7 +313,8 @@ export function demoOasis(): MapData {
       const covers = blockCellFull(b, floor);
       for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) if (covers(x, y)) p.taken[y][x] = true;
     };
-    for (const c of links) {
+    const floorLinks = fi === topIndex ? topLinks : links;
+    for (const c of floorLinks) {
       const sc = sector(c.s - c.span / 2, c.s + c.span / 2);
       claim(add(floor.id, c.type, sc.x, sc.y, sc.w, sc.h, { label: c.label, linkId: c.linkId, direction: c.direction, ...sc.extra, ...(c.color ? { color: c.color } : {}) }));
     }
@@ -259,18 +324,57 @@ export function demoOasis(): MapData {
     };
 
     if (fi === 0) {
-      // G: the theme park fills the middle; entrances and food stand in the ring, with open concourse between them.
+      // G: the theme park fills the middle; entrances, food and the hotel doorway stand in the ring.
       G_PARK.forEach(([it, u, v], i) => {
         const t = world(u, v);
-        const [, , w, h] = it;
+        const [, , w, h, height] = it;
         const spot = p.find(w, h, (x, y) => zones.park(x, y) && onFloor(x, y), t.x, t.y);
         if (!spot) return;
-        room(floor.id, it, spot[0], spot[1], w, h, i);
+        const tall = height >= TOWER_HEIGHT;
+        const b = room(floor.id, it, spot[0], spot[1], w, h, i, tall ? { shape: 'oval' } : {});
+        if (tall) towers.push(b);
         p.mark(spot[0], spot[1], w, h);
       });
       G_OUTER.forEach(([it, deg], i) => { const s = sAtDeg(deg), span = it[2] * 1.5; shop(it, s - span / 2, s + span / 2, i); });
+      // Linked doorway to Palm Court Hotel, covering the exact same site cells as the hotel's east doorway.
+      const dw = hotelDoorSite.x1 - hotelDoorSite.x0, dh = hotelDoorSite.y1 - hotelDoorSite.y0;
+      add(floor.id, 'doorway', hotelDoorSite.x0, hotelDoorSite.y0, dw, dh, { label: 'Hotel entrance', linkId: hotelDoorLink });
+      p.mark(hotelDoorSite.x0, hotelDoorSite.y0, dw, dh);
+    } else if (fi === topIndex) {
+      // 5F: private residences ring from the park edge to the outer wall, split into curved blocks around the two corridors.
+      const PARTS = 3;
+      for (const [a, b] of topArcs) {
+        for (let k = 0; k < PARTS; k++) {
+          const sc = sector(a + ((b - a) * k) / PARTS, a + ((b - a) * (k + 1)) / PARTS, PARK);
+          claim(add(floor.id, 'obstacle', sc.x, sc.y, sc.w, sc.h, {
+            label: 'Residences (private)', height: 6, color: '#9c968d', ...sc.extra,
+          }));
+        }
+      }
+      // Central garden inside the park ellipse: destination rooms, planted beds, and the tops of the two drop towers from G.
+      F5_ROOMS.forEach(({ item, u, v, color, description }, i) => {
+        const t = world(u, v);
+        const [, , w, h] = item;
+        const spot = p.find(w, h, (x, y) => zones.park(x, y) && onFloor(x, y), t.x, t.y);
+        if (!spot) return;
+        room(floor.id, item, spot[0], spot[1], w, h, i, { description, ...(color ? { color } : {}) });
+        p.mark(spot[0], spot[1], w, h);
+      });
+      // The two drop towers come up from the park on G: keep their footprint free of garden paths.
+      for (const t of towers) {
+        claim(add(floor.id, 'obstacle', t.x, t.y, t.w, t.h, { label: '', height: 0.05, color: t.color, shape: 'oval' }));
+      }
+      for (const ob of F5_OBSTACLES) {
+        const t = world(ob.u, ob.v);
+        const spot = p.find(ob.w, ob.h, (x, y) => zones.park(x, y) && onFloor(x, y), t.x, t.y);
+        if (!spot) continue;
+        // Claim full cells only so Central garden walkways tuck neatly under the curved oval edges.
+        claim(add(floor.id, 'obstacle', spot[0], spot[1], ob.w, ob.h, {
+          label: ob.label, height: ob.height, color: ob.color, shape: 'oval',
+        }));
+      }
     } else {
-      // 1F and up: a continuous ring of shops around the open middle (the park shows through it).
+      // 1F–4F: a continuous ring of shops around the open middle (the park shows through it).
       const { items, gap } = RING_FLOORS[fi - 1];
       const total = items.reduce((n, it) => n + it[2] + gap, 0);
       const free = freeArcs.reduce((n, [a, b]) => n + (b - a), 0);
@@ -299,18 +403,38 @@ export function demoOasis(): MapData {
       });
     }
     // Walkways: every walkable cell not taken, merged into rectangles.
-    const mask = Array.from({ length: H }, (_, y) => Array.from({ length: W }, (_, x) => walkZone(x, y) && !p.taken[y][x]));
-    for (const r of maskToRects(mask)) {
-      const { u, v } = local(r.x + r.w / 2 - 0.5, r.y + r.h / 2 - 0.5);
-      const label = (u / PARK.a) ** 2 + (v / PARK.b) ** 2 <= 1 ? 'Park plaza'
-        : (u / BALCONY.a) ** 2 + (v / BALCONY.b) ** 2 <= 1 ? 'Promenade' : 'Outer concourse';
-      add(floor.id, 'walkway', r.x, r.y, r.w, r.h, { label });
+    if (fi === topIndex) {
+      // On 5F, keep Central garden (inside PARK) and Garden path (the two lift/stairs corridors) separate and
+      // skip outer-rim slivers behind the private residences ring.
+      const inGarden = (x: number, y: number) => {
+        const { u, v } = local(x, y);
+        return (u / (PARK.a + 0.8)) ** 2 + (v / (PARK.b + 0.8)) ** 2 <= 1;
+      };
+      const linkAngles = topLinks.map((c) => Math.atan2(Math.sin(tAtS(c.s)), Math.cos(tAtS(c.s))));
+      const inCorridor = (x: number, y: number) => {
+        const { u, v } = local(x, y);
+        const t = Math.atan2(v / MID.b, u / MID.a);
+        return linkAngles.some((ct) => {
+          const d = Math.abs(t - ct);
+          return Math.min(d, 2 * Math.PI - d) < 0.25;
+        });
+      };
+      const gardenMask = Array.from({ length: H }, (_, y) =>
+        Array.from({ length: W }, (_, x) => walkZone(x, y) && !p.taken[y][x] && inGarden(x, y)));
+      const corridorMask = Array.from({ length: H }, (_, y) =>
+        Array.from({ length: W }, (_, x) => walkZone(x, y) && !p.taken[y][x] && !gardenMask[y][x] && inCorridor(x, y)));
+      for (const r of maskToRects(gardenMask)) add(floor.id, 'walkway', r.x, r.y, r.w, r.h, { label: 'Central garden' });
+      for (const r of maskToRects(corridorMask)) add(floor.id, 'walkway', r.x, r.y, r.w, r.h, { label: 'Garden path' });
+    } else {
+      const mask = Array.from({ length: H }, (_, y) => Array.from({ length: W }, (_, x) => walkZone(x, y) && !p.taken[y][x]));
+      for (const r of maskToRects(mask)) {
+        const { u, v } = local(r.x + r.w / 2 - 0.5, r.y + r.h / 2 - 0.5);
+        const label = (u / PARK.a) ** 2 + (v / PARK.b) ** 2 <= 1 ? 'Park plaza'
+          : (u / BALCONY.a) ** 2 + (v / BALCONY.b) ** 2 <= 1 ? 'Promenade' : 'Outer concourse';
+        add(floor.id, 'walkway', r.x, r.y, r.w, r.h, { label });
+      }
     }
   });
 
-  return {
-    id: randomUUID(), name: 'Demo oasis',
-    settings: { ...DEFAULT_SETTINGS, floorHeight: 5, categories: cats },
-    floors, blocks,
-  };
+  return map;
 }

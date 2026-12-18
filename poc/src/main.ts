@@ -22,7 +22,7 @@ const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
 const publishId = location.pathname.match(/^\/v\/([A-Za-z0-9-]+)(?:\/[^/]+)?\/?$/)?.[1] ?? null;
 store.readOnly = !!publishId;
 document.body.classList.toggle('is-visitor', store.readOnly);
-restorePanels();
+if (!store.readOnly) restorePanels();
 
 const viewport = new Viewport($('viewport'));
 // Visitors get a bottom "Where to?" sheet over the scene; editors use the right panel.
@@ -72,7 +72,7 @@ store.on('mode', (mode) => {
 
 // Phone layout: the hierarchy is a drawer and the inspector a bottom sheet.
 const scrim = $('scrim');
-const syncScrim = () => (scrim.hidden = !(document.body.classList.contains('drawer-open') || document.body.classList.contains('panel-open')));
+const syncScrim = () => (scrim.hidden = !document.body.classList.contains('drawer-open'));
 new MutationObserver(syncScrim).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 // Once a route is found, drop the sheet to its peek row so the route is visible.
 store.on('route', (route) => {
@@ -83,9 +83,9 @@ $('inspector').addEventListener('click', (e) => {
   const head = (e.target as HTMLElement).closest('.panel__head');
   if (head && isPhone()) document.body.classList.toggle('sheet-open');
 });
-// On compact screens, entering Play opens the route panel so visitors and editors see the pickers.
+// On compact screens, entering Play shows the right panel so editors see the route pickers.
 store.on('mode', (mode) => {
-  if (layoutMode() === 'compact') document.body.classList.toggle('panel-open', mode === 'play');
+  if (!store.readOnly && mode === 'play' && layoutMode() === 'compact') document.body.classList.remove('hide-right');
 });
 
 const toolbar = new Toolbar($('topbar'), viewport, loadMap);

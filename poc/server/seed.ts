@@ -47,10 +47,11 @@ export function demoFoodHall(): MapData {
   return map;
 }
 
-/** Oval mall around an indoor theme park (layout only; names are made up). Screens: G-1, 1F-1, 2F-1… */
+/** Oval mall around an indoor theme park, with a 5F garden and a hotel beside it (layout only; names are made up). Screens on the mall floors only: G-1, 1F-1, … 5F-1. */
 export function demoOasis(): MapData {
   const map = oasisLayout();
-  addRandomKiosks(map, 2, (f) => f.name.split(' ')[0]);
+  // The hotel lobby is only a sample entrance: no screens there.
+  addRandomKiosks(map, 2, (f) => f.name.split(' ')[0], (f) => !f.buildingId);
   return map;
 }
 
@@ -108,9 +109,12 @@ export function demoOffice(): MapData {
  * Adds `perFloor` screens at random walkway cells on every floor (never on stairs,
  * escalators or obstacles, and never two in the same spot). Returns the new blocks.
  */
-export function addRandomKiosks(map: MapData, perFloor = 2, codeOf?: (floor: MapData['floors'][number]) => string): Block[] {
+export function addRandomKiosks(
+  map: MapData, perFloor = 2, codeOf?: (floor: MapData['floors'][number]) => string,
+  onFloor: (floor: MapData['floors'][number]) => boolean = () => true,
+): Block[] {
   const added: Block[] = [];
-  for (const floor of map.floors) {
+  for (const floor of map.floors.filter(onFloor)) {
     const blocks = map.blocks.filter((b) => b.floorId === floor.id);
     const tests = new Map(blocks.map((b) => [b, blockCellTest(b, floor)]));
     const covers = (b: Block, x: number, y: number) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h && tests.get(b)!(x, y);

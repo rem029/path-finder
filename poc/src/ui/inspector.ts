@@ -286,7 +286,7 @@ export class Inspector {
       isPoint(b.type) ? null : this.bind(pairField('Size', wField, hField)),
       turn,
       flat ? null : this.bind(numberField('Height', () => get().height, (v) => patch({ height: v }, `height:${id}`),
-        { min: 0.1, max: 30, step: 0.1, unit: 'm' })),
+        { min: 0.1, max: 50, step: 0.1, unit: 'm' })),
     );
 
     const general = section('Block',

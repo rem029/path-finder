@@ -340,7 +340,7 @@ export class Hierarchy {
         }
         this.anchor = b.id;
         store.select({ kind: 'block', id: b.id });
-        if (layoutMode() !== 'wide') {
+        if (layoutMode() === 'phone') {
           closeOverlays();
           store.focus('block', b.id);
         }

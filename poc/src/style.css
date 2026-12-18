@@ -650,35 +650,26 @@ body.is-visitor.is-playing .viewport { box-shadow: none; }
 .panel { overflow: hidden; }
 .panel-toggle.is-active { color: var(--accent); border-color: rgba(76, 155, 255, 0.35); }
 
-/* Wide: docked; hiding a panel gives the scene its width. */
-@media (min-width: 1101px) {
+/* Wide & compact: docked; hiding a panel gives the scene its width. */
+@media (min-width: 761px) {
   .app { grid-template-columns: var(--left-w) minmax(0, 1fr) var(--right-w); }
-  }
-body { --left-w: 248px; --right-w: 300px; }
-body.hide-left { --left-w: 0px; }
-body.hide-right { --right-w: 0px; }
-body.hide-left .panel--left, body.hide-right .panel--right { visibility: hidden; border: 0; }
+  body { --left-w: min(248px, 22vw); --right-w: min(300px, 26vw); }
+  body.hide-left { --left-w: 0px; }
+  body.hide-right { --right-w: 0px; }
+  body.hide-left .panel--left, body.hide-right .panel--right { visibility: hidden; border: 0; }
+}
 body.is-visitor .app { grid-template-columns: minmax(0, 1fr) var(--right-w); }
 body.is-visitor { --right-w: 320px; }
 body.is-visitor.hide-right { --right-w: 0px; }
 
-/* Compact (unfolded foldables, tablets): panels slide over the scene instead of squeezing it. */
+/* Compact (unfolded foldables, tablets): docked like wide, with clamped widths so both fit. */
 @media (min-width: 761px) and (max-width: 1100px) {
-  .app, body.is-visitor .app {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: 'top' 'view' 'palette';
-  }
-  body.is-visitor .app { grid-template-areas: 'top' 'view'; }
-  .panel--left, .panel--right {
-    position: fixed; z-index: 40; top: 46px; bottom: 0;
-    width: min(330px, 44vw);
-    box-shadow: 0 0 40px rgba(0, 0, 0, 0.5);
-    transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0.24s;
-    visibility: hidden;
-  }
-  .panel--left { left: 0; border-right: 1px solid var(--line-strong); transform: translateX(-102%); }
-  .panel--right { right: 0; border-left: 1px solid var(--line-strong); transform: translateX(102%); }
-  body.drawer-open .panel--left, body.panel-open .panel--right { transform: none; visibility: visible; }
+  body { --left-w: clamp(200px, 26vw, 248px); --right-w: clamp(240px, 32vw, 300px); }
+  /* Narrow docked panels: the Hierarchy buttons need the room more than its title, and the mouse hint
+     would sit on top of the Tidy badge. */
+  .panel--left .panel__title { display: none; }
+  .panel--left .panel__head { justify-content: flex-end; }
+  body:not(.is-visitor) .viewport__hint { display: none; }
 
   /* Top bar: icons only so nothing collides. */
   .brand span:last-child, .hide-sm, .save-status__text { display: none; }

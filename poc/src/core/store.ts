@@ -108,6 +108,77 @@ function pruneGroups(m: MapData) {
   for (const g of m.settings.groups) if (g.parentId && !used.has(g.parentId)) g.parentId = null;
 }
 
+/**
+ * Finds the closest-in-elevation floor of another container covering a doorway's site centre and
+ * prepares the linked copy to add there, or returns null when no eligible floor covers that spot.
+ */
+function planDoorwayOtherSide(map: MapData, blockId: string, maxElevDiff = Infinity): { targetId: string; linkId: string; copy: Block } | null {
+  const src = map.blocks.find((b) => b.id === blockId);
+  const srcFloor = src ? map.floors.find((f) => f.id === src.floorId) : null;
+  if (!src || !srcFloor || src.type !== 'doorway') return null;
+
+  const rect = blockSiteRect(map, srcFloor, src);
+  const cx = (rect.x0 + rect.x1) / 2;
+  const cy = (rect.y0 + rect.y1) / 2;
+  const srcContainer = buildingOf(map, srcFloor)?.id ?? null;
+  const srcElev = calcFloorElevation(map, srcFloor);
+
+  const linkedDoorFloors = new Set<string>();
+  if (src.linkId) {
+    for (const b of map.blocks) {
+      if (b.type === 'doorway' && b.linkId === src.linkId) linkedDoorFloors.add(b.floorId);
+    }
+  }
+
+  let target: Floor | null = null;
+  let bestDiff = Infinity;
+  for (const f of map.floors) {
+    if ((buildingOf(map, f)?.id ?? null) === srcContainer) continue;
+    if (linkedDoorFloors.has(f.id)) continue;
+    const fr = floorWorldRect(map, f);
+    if (cx < fr.x0 || cx > fr.x1 || cy < fr.y0 || cy > fr.y1) continue;
+    const diff = Math.abs(calcFloorElevation(map, f) - srcElev);
+    if (diff <= maxElevDiff && diff < bestDiff) { bestDiff = diff; target = f; }
+  }
+  if (!target) return null;
+
+  const a = fromSite(map, target, rect.x0, rect.y0);
+  const c = fromSite(map, target, rect.x1, rect.y1);
+  const rx0 = Math.round(Math.min(a.x, c.x));
+  const ry0 = Math.round(Math.min(a.y, c.y));
+  const rx1 = Math.round(Math.max(a.x, c.x));
+  const ry1 = Math.round(Math.max(a.y, c.y));
+  const w = Math.max(1, Math.min(target.gridW, rx1 - rx0));
+  const h = Math.max(1, Math.min(target.gridH, ry1 - ry0));
+  const x = Math.max(0, Math.min(target.gridW - w, rx0));
+  const y = Math.max(0, Math.min(target.gridH - h, ry0));
+
+  const linkId = src.linkId ?? uid();
+  const { groupId: _groupId, ...base } = src;
+  const copy: Block = {
+    ...base,
+    id: uid(),
+    floorId: target.id,
+    linkId,
+    slug: null,
+    x, y, w, h,
+  };
+  return { targetId: target.id, linkId, copy };
+}
+
+/**
+ * Mutates `map` (inside an update) to create the matching doorway on the other side and link both.
+ * `maxElevDiff` (metres) limits it to floors at about the same height (auto-link of a newly drawn doorway).
+ */
+function addDoorwayOtherSideIn(map: MapData, blockId: string, maxElevDiff = Infinity): string | null {
+  const plan = planDoorwayOtherSide(map, blockId, maxElevDiff);
+  if (!plan) return null;
+  const live = map.blocks.find((b) => b.id === blockId);
+  if (live) live.linkId = plan.linkId;
+  map.blocks.push(plan.copy);
+  return plan.targetId;
+}
+
 const HISTORY_LIMIT = 100;
 const COALESCE_MS = 800;
 
@@ -177,14 +248,13 @@ class Store extends Emitter<Events> {
   floorsIn(buildingId: string | null): Floor[] {
     return this.map ? containerFloors(this.map, buildingId) : [];
   }
-  /** Floor name for pickers: plain name when the map has no buildings, else "<Building or Site> · <Floor>". */
+  /** Floor name for pickers: the floor's own name, with its building in front for floors inside a building ("North Tower · 2F"). */
   floorTitle(floorId: string | null): string {
     const f = this.floor(floorId);
     if (!f || !this.map) return '';
-    if (!this.buildings().length) return f.name;
     const b = buildingOf(this.map, f);
-    if (!b && f.name === 'Site') return f.name;
-    return `${b ? b.name : 'Site'} · ${f.name}`;
+    // Floors on the site keep their own name ("Site", "G · Theme park"); building floors get the building's.
+    return b ? `${b.name} · ${f.name}` : f.name;
   }
   floor(id: string | null) {
     return this.map?.floors.find((f) => f.id === id) ?? null;
@@ -452,7 +522,12 @@ class Store extends Emitter<Events> {
         this.setHiddenTypes(next);
       }
     }
-    this.update((m) => m.blocks.push(block));
+    this.update((m) => {
+      m.blocks.push(block);
+      // Entrances: a new doorway over a floor at the same height (e.g. the site) links to it right away.
+      // Higher doorways (skybridges) are linked by hand, so they don't drop to the floor below.
+      if (type === 'doorway' && !block.linkId) addDoorwayOtherSideIn(m, block.id, 0.5);
+    });
     this.select({ kind: 'block', id: block.id });
     return block;
   }
@@ -915,64 +990,10 @@ class Store extends Emitter<Events> {
    * Returns the target floor's id, or null when no eligible floor covers that spot.
    */
   addDoorwayOtherSide(blockId: string): string | null {
-    const map = this.map;
-    if (!map) return null;
-    const src = this.block(blockId);
-    const srcFloor = src ? this.floor(src.floorId) : null;
-    if (!src || !srcFloor || src.type !== 'doorway') return null;
-
-    const rect = blockSiteRect(map, srcFloor, src);
-    const cx = (rect.x0 + rect.x1) / 2;
-    const cy = (rect.y0 + rect.y1) / 2;
-    const srcContainer = buildingOf(map, srcFloor)?.id ?? null;
-    const srcElev = calcFloorElevation(map, srcFloor);
-
-    const linkedDoorFloors = new Set<string>();
-    if (src.linkId) {
-      for (const b of map.blocks) {
-        if (b.type === 'doorway' && b.linkId === src.linkId) linkedDoorFloors.add(b.floorId);
-      }
-    }
-
-    let target: Floor | null = null;
-    let bestDiff = Infinity;
-    for (const f of map.floors) {
-      if ((buildingOf(map, f)?.id ?? null) === srcContainer) continue;
-      if (linkedDoorFloors.has(f.id)) continue;
-      const fr = floorWorldRect(map, f);
-      if (cx < fr.x0 || cx > fr.x1 || cy < fr.y0 || cy > fr.y1) continue;
-      const diff = Math.abs(calcFloorElevation(map, f) - srcElev);
-      if (diff < bestDiff) { bestDiff = diff; target = f; }
-    }
-    if (!target) return null;
-
-    const a = fromSite(map, target, rect.x0, rect.y0);
-    const c = fromSite(map, target, rect.x1, rect.y1);
-    const rx0 = Math.round(Math.min(a.x, c.x));
-    const ry0 = Math.round(Math.min(a.y, c.y));
-    const rx1 = Math.round(Math.max(a.x, c.x));
-    const ry1 = Math.round(Math.max(a.y, c.y));
-    const w = Math.max(1, Math.min(target.gridW, rx1 - rx0));
-    const h = Math.max(1, Math.min(target.gridH, ry1 - ry0));
-    const x = Math.max(0, Math.min(target.gridW - w, rx0));
-    const y = Math.max(0, Math.min(target.gridH - h, ry0));
-
-    const linkId = src.linkId ?? uid();
-    const { groupId: _groupId, ...base } = src;
-    const copy: Block = {
-      ...base,
-      id: uid(),
-      floorId: target.id,
-      linkId,
-      slug: null,
-      x, y, w, h,
-    };
-    this.update((m) => {
-      const live = m.blocks.find((b) => b.id === blockId);
-      if (live) live.linkId = linkId;
-      m.blocks.push(copy);
-    });
-    return target.id;
+    if (!this.map || !planDoorwayOtherSide(this.map, blockId)) return null;
+    let targetId: string | null = null;
+    this.update((m) => { targetId = addDoorwayOtherSideIn(m, blockId); });
+    return targetId;
   }
 
   linkConnectors(a: string, b: string) {

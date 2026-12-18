@@ -376,6 +376,21 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
   }
 
   if (goal < 0) {
+    const startContainer = buildingOf(map, gFrom.floor)?.id ?? null;
+    if (startContainer !== destContainer) {
+      const linkCounts = new Map<string, number>();
+      for (const b of blocks) if (b.linkId) linkCounts.set(b.linkId, (linkCounts.get(b.linkId) ?? 0) + 1);
+      const unlinked = blocks.filter((b) => b.type === 'doorway' && (!b.linkId || (linkCounts.get(b.linkId) ?? 0) < 2));
+      if (unlinked.length) {
+        const door = unlinked.find((b) => {
+          const g = grids.get(b.floorId);
+          if (!g) return false;
+          const c = buildingOf(map, g.floor)?.id ?? null;
+          return c === startContainer || c === destContainer;
+        }) ?? unlinked[0];
+        return fail(`${door.label.trim() || 'A doorway'} isn't connected to the other side yet. Select it and press Add the other side.`);
+      }
+    }
     const closed = blocks.some((b) => b.closed && isConnector(b.type));
     return fail(
       closed ? 'No route found while some stairs or escalators are closed.'

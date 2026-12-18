@@ -5,12 +5,14 @@ export type LayoutMode = 'phone' | 'compact' | 'wide';
 
 const PHONE = window.matchMedia('(max-width: 760px)');
 const COMPACT = window.matchMedia('(max-width: 1100px)');
-const STORE_KEY = 'wayfinder:panels';
+const COMPACT_BOTH = window.matchMedia('(min-width: 1000px)');
+const STORE_KEY_WIDE = 'wayfinder:panels';
+const STORE_KEY_COMPACT = 'wayfinder:panels:compact';
 
 /**
  * Side panels at three sizes:
  *  wide    (>1100px)  docked; hiding one gives the scene its width (remembered)
- *  compact (761–1100) slide over the scene, closed by default (unfolded foldables, tablets)
+ *  compact (761–1100) docked with narrower widths (remembered separately)
  *  phone   (≤760px)   left is a drawer, right is a bottom sheet
  */
 export function layoutMode(): LayoutMode {
@@ -18,30 +20,26 @@ export function layoutMode(): LayoutMode {
 }
 
 const body = document.body.classList;
-const openClass = (side: Side, mode: LayoutMode) =>
-  side === 'left' ? 'drawer-open' : mode === 'phone' ? 'sheet-open' : 'panel-open';
+const storeKey = (mode: Exclude<LayoutMode, 'phone'>) => (mode === 'compact' ? STORE_KEY_COMPACT : STORE_KEY_WIDE);
 
 export function isPanelVisible(side: Side) {
-  const mode = layoutMode();
-  if (mode === 'wide') return !body.contains(side === 'left' ? 'hide-left' : 'hide-right');
-  return body.contains(openClass(side, mode));
+  if (layoutMode() === 'phone') return body.contains(side === 'left' ? 'drawer-open' : 'sheet-open');
+  return !body.contains(side === 'left' ? 'hide-left' : 'hide-right');
 }
 
 export function togglePanel(side: Side, show = !isPanelVisible(side)) {
   const mode = layoutMode();
-  if (mode === 'wide') {
-    body.toggle(side === 'left' ? 'hide-left' : 'hide-right', !show);
-    localStorage.setItem(STORE_KEY, JSON.stringify({ left: !body.contains('hide-left'), right: !body.contains('hide-right') }));
-  } else {
-    body.toggle(openClass(side, mode), show);
-    // Overlays: only one at a time so they never stack on a small screen.
-    if (show && mode === 'compact') body.remove(openClass(side === 'left' ? 'right' : 'left', mode));
+  if (mode === 'phone') {
+    body.toggle(side === 'left' ? 'drawer-open' : 'sheet-open', show);
+    return;
   }
+  body.toggle(side === 'left' ? 'hide-left' : 'hide-right', !show);
+  localStorage.setItem(storeKey(mode), JSON.stringify({ left: !body.contains('hide-left'), right: !body.contains('hide-right') }));
 }
 
-/** Closes overlay panels (compact/phone drawer) after picking something in them. */
+/** Closes the overlay drawer on phones after picking something in it. */
 export function closeOverlays() {
-  if (layoutMode() !== 'wide') body.remove('drawer-open', 'panel-open');
+  if (layoutMode() === 'phone') body.remove('drawer-open');
 }
 
 /** A top-bar button that shows/hides one side panel and reflects its state. */
@@ -64,17 +62,44 @@ export function panelToggle(side: Side, label: string) {
   return btn;
 }
 
-/** Restores the docked panel state saved on wide screens. */
-export function restorePanels() {
+function applyDocked() {
+  const mode = layoutMode();
+  if (mode === 'phone') return;
+  let stored: { left?: boolean; right?: boolean } | null = null;
   try {
-    const s = JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}');
-    body.toggle('hide-left', s.left === false);
-    body.toggle('hide-right', s.right === false);
+    const raw = localStorage.getItem(storeKey(mode));
+    if (raw) stored = JSON.parse(raw);
   } catch {
     /* ignore bad storage */
   }
-  // Moving between sizes (folding/unfolding) starts overlays closed.
-  const reset = () => body.remove('drawer-open', 'panel-open');
-  PHONE.addEventListener('change', reset);
-  COMPACT.addEventListener('change', reset);
+  if (stored && typeof stored === 'object') {
+    body.toggle('hide-left', stored.left === false);
+    body.toggle('hide-right', stored.right === false);
+  } else if (mode === 'compact') {
+    // Default on compact: both shown at ≥1000px; narrower shows only the Inspector.
+    body.toggle('hide-left', !COMPACT_BOTH.matches);
+    body.remove('hide-right');
+  } else {
+    body.remove('hide-left', 'hide-right');
+  }
+}
+
+/** Restores the docked panel state saved for the current size (wide or compact). */
+export function restorePanels() {
+  applyDocked();
+  // Moving between sizes (folding/unfolding/resizing) closes the phone drawer and loads the size's docked state.
+  const onSizeChange = () => {
+    body.remove('drawer-open');
+    applyDocked();
+  };
+  PHONE.addEventListener('change', onSizeChange);
+  COMPACT.addEventListener('change', onSizeChange);
+  COMPACT_BOTH.addEventListener('change', () => {
+    if (layoutMode() !== 'compact') return;
+    try {
+      if (!localStorage.getItem(STORE_KEY_COMPACT)) applyDocked();
+    } catch {
+      applyDocked();
+    }
+  });
 }

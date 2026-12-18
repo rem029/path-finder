@@ -1,8 +1,10 @@
 import { isPoint } from '../core/types.ts';
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import { buildingOf } from '../core/buildings.ts';
 import { store } from '../core/store.ts';
 import { TYPE_DEFAULTS } from '../core/types.ts';
+import { toast } from '../ui/dom.ts';
 import type { CameraController } from './cameraController.ts';
 import type { MapView } from './mapView.ts';
 
@@ -29,6 +31,8 @@ export class EditorTools {
   /** Several blocks selected: the gizmo moves this pivot and the blocks follow it. */
   private pivot = new THREE.Object3D();
   private multi: { ids: string[]; start: THREE.Vector3; origin: Map<string, THREE.Vector3>; bounds: { x0: number; y0: number; x1: number; y1: number } } | null = null;
+  /** Building (or one of its floors) selected: the gizmo moves the pivot in site space and every floor follows. */
+  private building: { id: string; start: THREE.Vector3; origin: Map<string, THREE.Vector3> } | null = null;
   /** Shift held: a drag on the floor draws a selection box instead of panning. */
   private shift = false;
   private boxEl: HTMLElement;
@@ -91,10 +95,11 @@ export class EditorTools {
   sync() {
     this.gizmo.camera = this.cam.camera;
     this.multi = null;
+    this.building = null;
     this.pivot.removeFromParent();
+    const usable = store.mode === 'edit' && (store.tool === 'move' || store.tool === 'scale');
     const ids = store.selectedIds();
     if (ids.length > 1) {
-      const usable = store.mode === 'edit' && (store.tool === 'move' || store.tool === 'scale');
       const blocks = ids.map((id) => store.block(id)!).filter(Boolean);
       const floor = this.view.floors.get(blocks[0]?.floorId ?? '');
       if (!usable || !floor) { this.gizmo.detach(); this.attachedId = null; }
@@ -114,26 +119,51 @@ export class EditorTools {
         this.gizmo.setMode('translate');
         this.gizmo.showY = false;
       }
-      if (store.tool !== 'draw' || store.mode !== 'edit') { this.preview.visible = false; this.preview.removeFromParent(); }
-      this.dom.dataset.tool = store.mode === 'play' ? 'play' : store.tool;
-      return;
-    }
-    const b = store.selectedBlock();
-    const mesh = b && this.view.blockMeshes.get(b.id);
-    const usable = store.mode === 'edit' && (store.tool === 'move' || store.tool === 'scale');
-    if (!mesh || !usable) {
-      this.gizmo.detach();
-      this.attachedId = null;
     } else {
-      mesh.updateWorldMatrix(true, false);
-      this.gizmo.attach(mesh);
-      this.attachedId = b.id;
-      this.gizmo.setMode(store.tool === 'scale' && !isPoint(b.type) ? 'scale' : 'translate');
-      const tall = b.type === 'room' || b.type === 'obstacle' || b.type === 'wall';
-      this.gizmo.showY = store.tool === 'scale' && tall;
+      const b = store.selectedBlock();
+      const mesh = b && this.view.blockMeshes.get(b.id);
+      const bld = !b ? this.selectedBuilding() : null;
+      if (mesh && usable) {
+        mesh.updateWorldMatrix(true, false);
+        this.gizmo.attach(mesh);
+        this.attachedId = b.id;
+        this.gizmo.setMode(store.tool === 'scale' && !isPoint(b.type) ? 'scale' : 'translate');
+        const tall = b.type === 'room' || b.type === 'obstacle' || b.type === 'wall';
+        this.gizmo.showY = store.tool === 'scale' && tall;
+      } else if (bld && usable) {
+        // Pivot at the building's placement origin in mapView.root (site space, same parent as floor groups).
+        this.pivot.position.set(bld.x, bld.elevation ?? 0, bld.y);
+        this.view.root.add(this.pivot);
+        this.pivot.updateWorldMatrix(true, false);
+        const origin = new Map<string, THREE.Vector3>();
+        for (const f of store.floorsIn(bld.id)) {
+          const obj = this.view.floors.get(f.id);
+          if (obj) origin.set(f.id, obj.group.position.clone());
+        }
+        this.building = { id: bld.id, start: this.pivot.position.clone(), origin };
+        this.gizmo.attach(this.pivot);
+        this.attachedId = null;
+        this.gizmo.setMode('translate');
+        this.gizmo.showY = false;
+      } else {
+        this.gizmo.detach();
+        this.attachedId = null;
+      }
     }
     if (store.tool !== 'draw' || store.mode !== 'edit') { this.preview.visible = false; this.preview.removeFromParent(); }
     this.dom.dataset.tool = store.mode === 'play' ? 'play' : store.tool;
+  }
+
+  /** The selected building, or the building owning the selected floor (null for site floors). */
+  private selectedBuilding() {
+    const sel = store.selection;
+    if (!sel || !store.map) return null;
+    if (sel.kind === 'building') return store.building(sel.id);
+    if (sel.kind === 'floor') {
+      const f = store.floor(sel.id);
+      return f ? buildingOf(store.map, f) ?? null : null;
+    }
+    return null;
   }
 
   // ── Helpers ──────────────────────────────────────────────
@@ -163,6 +193,20 @@ export class EditorTools {
     this.ray.setFromCamera(this.ndc(e), this.cam.camera);
     const hit = this.ray.intersectObjects(this.view.pickables(), false)[0];
     return hit ? (hit.object.userData.blockId as string) : null;
+  }
+
+  /** Raycasts visible floor slabs; prefers a building floor when it shares elevation with a site slab. */
+  private pickFloor(e: PointerEvent | MouseEvent): string | null {
+    this.ray.setFromCamera(this.ndc(e), this.cam.camera);
+    const slabs: THREE.Object3D[] = [];
+    for (const [id, f] of this.view.floors) {
+      if (store.floor(id)?.visible) slabs.push(f.slab);
+    }
+    const hits = this.ray.intersectObjects(slabs, false);
+    if (!hits.length) return null;
+    const near = hits[0].distance + 1e-3;
+    const hit = hits.find((h) => h.distance <= near && !!store.building(store.floor(h.object.userData.floorId)?.buildingId)) ?? hits[0];
+    return hit.object.userData.floorId as string;
   }
 
   private showPreview(a: THREE.Vector2, b: THREE.Vector2) {
@@ -255,8 +299,13 @@ export class EditorTools {
       const end = this.cellAt(e, true) ?? down.cell;
       const x = Math.min(down.cell.x, end.x), y = Math.min(down.cell.y, end.y);
       const w = Math.abs(down.cell.x - end.x) + 1, h = Math.abs(down.cell.y - end.y) + 1;
-      if (isPoint(store.drawType)) store.addBlock(store.drawType, store.activeFloorId!, end.x, end.y, 1, 1);
-      else store.addBlock(store.drawType, store.activeFloorId!, x, y, w, h);
+      const block = isPoint(store.drawType)
+        ? store.addBlock(store.drawType, store.activeFloorId!, end.x, end.y, 1, 1)
+        : store.addBlock(store.drawType, store.activeFloorId!, x, y, w, h);
+      if (block.type === 'doorway') {
+        const partner = store.linkedBlocks(block)[0];
+        if (partner) toast(`Linked to ${store.floorTitle(partner.floorId)}`);
+      }
       if (e.pointerType !== 'touch') this.showPreview(end, end);
       return;
     }
@@ -281,7 +330,9 @@ export class EditorTools {
       if (idx === -1) return store.select({ kind: 'group', id: path[0].id });
       if (idx < path.length - 1) return store.select({ kind: 'group', id: path[idx + 1].id });
     }
-    store.select(id ? { kind: 'block', id } : store.activeFloorId ? { kind: 'floor', id: store.activeFloorId } : null);
+    if (id) return store.select({ kind: 'block', id });
+    const floorId = this.pickFloor(e) ?? store.activeFloorId;
+    store.select(floorId ? { kind: 'floor', id: floorId } : null);
   };
 
   private onDoubleClick = (e: MouseEvent) => {
@@ -292,6 +343,21 @@ export class EditorTools {
 
   // ── Gizmo ────────────────────────────────────────────────
   private onGizmoChange = () => {
+    if (this.building) {
+      const b = this.building;
+      const x = THREE.MathUtils.clamp(Math.round(this.pivot.position.x), -2000, 2000) || 0;
+      const y = THREE.MathUtils.clamp(Math.round(this.pivot.position.z), -2000, 2000) || 0;
+      this.pivot.position.set(x, b.start.y, y);
+      const dx = x - b.start.x, dz = y - b.start.z;
+      for (const [id, o] of b.origin) {
+        const floor = this.view.floors.get(id);
+        if (!floor) continue;
+        floor.group.position.set(o.x + dx, o.y, o.z + dz);
+        floor.group.updateWorldMatrix(true, false);
+        floor.inv.copy(floor.group.matrixWorld).invert();
+      }
+      return;
+    }
     if (this.multi) {
       const m = this.multi;
       const floor = store.floor(store.block(m.ids[0])?.floorId ?? null);
@@ -312,7 +378,7 @@ export class EditorTools {
     const flat = !(b.type === 'room' || b.type === 'obstacle' || b.type === 'wall');
     mesh.scale.x = THREE.MathUtils.clamp(Math.round(mesh.scale.x), 1, floor.gridW);
     mesh.scale.z = THREE.MathUtils.clamp(Math.round(mesh.scale.z), 1, floor.gridH);
-    mesh.scale.y = flat ? b.height : THREE.MathUtils.clamp(mesh.scale.y, 0.5, 30);
+    mesh.scale.y = flat ? b.height : THREE.MathUtils.clamp(mesh.scale.y, 0.5, 50);
     mesh.position.x = THREE.MathUtils.clamp(Math.round(mesh.position.x), 0, floor.gridW - mesh.scale.x);
     mesh.position.z = THREE.MathUtils.clamp(Math.round(mesh.position.z), 0, floor.gridH - mesh.scale.z);
     mesh.position.y = b.type === 'walkway' ? 0.004 : 0;
@@ -320,6 +386,14 @@ export class EditorTools {
   };
 
   private onGizmoCommit = () => {
+    if (this.building) {
+      const b = this.building;
+      const x = THREE.MathUtils.clamp(Math.round(this.pivot.position.x), -2000, 2000) || 0;
+      const y = THREE.MathUtils.clamp(Math.round(this.pivot.position.z), -2000, 2000) || 0;
+      const dx = x - b.start.x, dy = y - b.start.z;
+      if (dx || dy) store.patchBuilding(b.id, { x: b.start.x + dx, y: b.start.z + dy });
+      return;
+    }
     if (this.multi) {
       const m = this.multi;
       const dx = Math.round(this.pivot.position.x - m.start.x), dz = Math.round(this.pivot.position.z - m.start.z);

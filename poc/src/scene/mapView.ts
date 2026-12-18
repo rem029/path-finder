@@ -121,6 +121,8 @@ export class MapView {
   private selectedIds = new Set<string>();
   /** Floor outline colour under the map's theme (the active floor is highlighted in the editor). */
   private outlineColor = '#5a5f6a';
+  /** Tint and outline for walkways while editing: the editor's own blue, the same in every theme. */
+  private readonly walkwayAccent = '#4c9bff';
   /** In play mode, floors not on the route are dimmed. */
   routeFloors: Set<string> | null = null;
   /** In play mode with a route, only these blocks keep their labels. */
@@ -282,11 +284,11 @@ export class MapView {
     const map = store.map;
     if (!map) return;
 
+    const t = themeOf(map.settings.theme);
     for (const floor of map.floors) this.buildFloor(floor);
     for (const block of map.blocks) this.buildBlock(block);
     for (const floor of map.floors) this.buildFloorWalls(floor);
     this.buildLinks();
-    const t = themeOf(map.settings.theme);
     this.highlightMat.color.set(contrast(t.primary, t.ground) >= 3 ? t.primary : t.secondary);
     // Meshes were rebuilt: re-attach the outline to the new one.
     const hl = this.highlightId;
@@ -302,6 +304,8 @@ export class MapView {
     this.extraEdges = [];
     this.blockMeshes.forEach((m) => {
       (m.material as THREE.Material).dispose();
+      const we = m.userData.walkwayEdges as THREE.LineSegments | undefined;
+      if (we) (we.material as THREE.Material).dispose();
       if (m.userData.edges) { m.geometry.dispose(); (m.userData.edges as THREE.BufferGeometry).dispose(); }
     });
     this.floors.forEach((f) => {
@@ -401,8 +405,9 @@ export class MapView {
     const floor = this.floors.get(b.floorId);
     if (!floor) return;
     const flat = b.type === 'walkway';
+    const baseColor = blockColor(themeOf(store.map?.settings.theme), b.type, b.color);
     const mat = new THREE.MeshStandardMaterial({
-      color: blockColor(themeOf(store.map?.settings.theme), b.type, b.color),
+      color: baseColor,
       roughness: flat ? 1 : 0.75,
       metalness: 0,
     });
@@ -427,7 +432,15 @@ export class MapView {
     mesh.scale.set(b.w, b.height, b.h);
     mesh.castShadow = !flat;
     mesh.receiveShadow = true;
-    mesh.userData = { blockId: b.id, floorId: b.floorId, edges: shaped?.edges, center: shaped?.center };
+    let walkwayEdges: THREE.LineSegments | undefined;
+    if (flat && !store.readOnly) {
+      const edgeMat = new THREE.LineBasicMaterial({ color: this.walkwayAccent, transparent: true });
+      if (fshape && trimsTo(b, floorData)) clipToShape(edgeMat, fshape, floor.inv);
+      walkwayEdges = new THREE.LineSegments(shaped?.edges ?? UNIT_EDGES, edgeMat);
+      walkwayEdges.position.y = 0.002 / Math.max(b.height, 0.01);
+      mesh.add(walkwayEdges);
+    }
+    mesh.userData = { blockId: b.id, floorId: b.floorId, edges: shaped?.edges, center: shaped?.center, baseColor, walkwayEdges };
     floor.group.add(mesh);
     this.blockMeshes.set(b.id, mesh);
 
@@ -522,6 +535,15 @@ export class MapView {
           child.visible = !(blk && store.isHiddenInEditor(blk));
           if (blk?.type === 'wall') {
             child.scale.y = cutaway ? Math.min(blk.height, WALL_CUTAWAY_HEIGHT) : blk.height;
+          }
+          if (blk?.type === 'walkway') {
+            const base = child.userData.baseColor as string;
+            (child.material as THREE.MeshStandardMaterial).color.set(editing ? mix(base, this.walkwayAccent, 0.35) : base);
+            const we = child.userData.walkwayEdges as THREE.LineSegments | undefined;
+            if (we) {
+              we.visible = editing;
+              if (editing) this.fade(we.material as THREE.Material, dim ? DIM_OPACITY : 0.75, false);
+            }
           }
           this.fade(child.material as THREE.Material, dim ? DIM_OPACITY : 1);
           child.castShadow = !dim && child.scale.y > 0.1;
