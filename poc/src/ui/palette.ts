@@ -201,7 +201,9 @@ export class Palette {
       mobileTools,
     );
 
-    store.on('activeFloor', () => this.closeFloors());
+    store.on('activeFloor', () => {
+      if (!this.floorMenu.dataset.keepOpen) this.closeFloors();
+    });
     for (const ev of ['tool', 'activeFloor', 'mode', 'map'] as const) store.on(ev, () => this.sync());
     this.sync();
   }

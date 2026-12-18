@@ -1,6 +1,8 @@
 # 05 · Place and turn blocks: drag from the bar, quick actions, any-angle rotation, automatic doorways
 
-Status: In progress. Steps 1–5 built 2026-12-18 (bounds, block rotation, rotate gizmo `E`, floating bottom bar with Draw / Drag, building rotation). On phones the bar wraps to two rows so Move, Scale and Rotate stay in view. In the editor the floor list (with the eyes) opens from the floor name in the bar instead of floating over the scene; Play and the visitor page keep it as before. Step 5: a building turns around its centre (Rotation field, Turn 90°, rotate gizmo), and x, y stays the top-left of its turned footprint, as with `turn` before; a half-cell tie rounds so four 90° turns come back to the start. Deviation: `turn` on triangles and hexagons is kept (it orients the shape inside its box) and `rotation` turns the whole block on top of it; converting `turn` to `rotation` would break triangles where w ≠ h.
+Status: In progress. Steps 1–6 built 2026-12-18 (bounds, block rotation, rotate gizmo `E`, floating bottom bar with Draw / Drag, building rotation, quick actions bar). On phones the bar wraps to two rows so Move, Scale and Rotate stay in view. In the editor the floor list (with the eyes) opens from the floor name in the bar instead of floating over the scene, grouped as Site, then each building with its floors; each group has ▼ ▲ to step floors (or jump into that building at its ground floor). Play and the visitor page keep it as before. Step 5: a building turns around its centre (Rotation field, Turn 90°, rotate gizmo), and x, y stays the top-left of its turned footprint, as with `turn` before; a half-cell tie rounds so four 90° turns come back to the start. Deviation: `turn` on triangles and hexagons is kept (it orients the shape inside its box) and `rotation` turns the whole block on top of it; converting `turn` to `rotation` would break triangles where w ≠ h.
+
+**Handover (2026-12-18):** steps 1–5 committed on `plan-05-place-and-turn` (last f68fcf9); the grouped floor menu and step 6 (quick actions bar, `src/ui/quickBar.ts`) are built and tested but not committed yet. Step 6: the bar sits above the selection's outline on screen (below it when there is no room, at the top when it fills the scene); a single marker or screen gets Move only (the rotate gizmo doesn't turn points); Snap shows while rotating, for buildings too. Next: step 7, doorway inside a building. Test maps: "Test · Plan 05 step 4: floating bar", "Test · Plan 05 step 5: building rotation", "Test · Plan 05 step 6: quick actions". Not yet confirmed by hand: Shift flipping rotate Snap while dragging.
 
 ## Goal
 
@@ -196,6 +198,9 @@ Each step ships on its own and keeps every demo working.
    - A demo map with a building turned at an angle and turned shops along a curved street, placed with
      drag and drop.
    - `result.md`.
+9. **Design review of the editor UI** (asked 2026-12-18): run the impeccable plugin over the whole editor
+   (top bar, hierarchy, inspector, bottom bar and its menus, gizmos, quick actions bar). Snapshots go in
+   `poc/.impeccable/` (not in git). Fix what it finds that fits this plan; anything bigger becomes a new plan.
 
 ## Open questions
 

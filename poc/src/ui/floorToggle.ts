@@ -1,5 +1,17 @@
 import { store } from '../core/store.ts';
+import type { Floor } from '../core/types.ts';
 import { h, icon } from './dom.ts';
+
+/** Ground floor of a group (sorted bottom → top): level 0 if present, else closest to 0. */
+function groundFloor(floors: Floor[]): Floor {
+  let best = floors[0];
+  for (const f of floors) {
+    const d = Math.abs(f.level);
+    const bestD = Math.abs(best.level);
+    if (d < bestD || (d === bestD && f.level > best.level)) best = f;
+  }
+  return best;
+}
 
 /**
  * Floating floor list on the right of the scene: one row per floor (top floor first)
@@ -44,39 +56,81 @@ export class FloorToggle {
     const routeFloors = new Set(store.route?.found ? store.route.points.map((p) => p.floorId) : []);
     const hereFloor = store.mode === 'play' && store.hereId ? store.block(store.hereId)?.floorId ?? null : null;
     const allShown = floors.every((f) => f.visible);
-    this.list.replaceChildren(
-      ...floors.map((f) => {
-        const label = store.floorTitle(f.id);
-        return h('div', {
-          class: `floor-toggle__row${f.visible ? '' : ' is-hidden'}${(editing ? f.id === store.activeFloorId : f.id === store.focusFloorId && floors.filter((x) => x.visible).length > 1) ? ' is-active' : ''}${routeFloors.has(f.id) ? ' is-route' : ''}${f.id === hereFloor ? ' is-here' : ''}`,
-        },
-          h('button', {
-            class: 'floor-toggle__name',
-            title: editing ? `Edit ${label}` : f.id === store.focusFloorId ? `Show all floors equally` : `Focus on ${label}`,
-            'aria-label': f.id === hereFloor ? `${label}, you are here` : undefined,
-            'aria-pressed': editing ? undefined : String(f.id === store.focusFloorId),
-            onclick: () => {
-              // Play: tap a floor to bring it forward (others fade); tap it again to even them out.
-              if (!editing) {
-                const again = f.id === store.focusFloorId && f.visible;
-                if (!f.visible) this.setVisible(f.id, true);
-                store.setFocusFloor(again ? null : f.id);
-                store.setActiveFloor(f.id);
-                if (!again) store.focus('floor', f.id);
-                return;
-              }
+    const visibleCount = floors.filter((x) => x.visible).length;
+    const focusedStep = inMenu && this.el.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement).dataset.step
+      : undefined;
+
+    const renderRow = (f: Floor, shortLabel: boolean) => {
+      const fullLabel = store.floorTitle(f.id);
+      const label = shortLabel ? f.name : fullLabel;
+      return h('div', {
+        class: `floor-toggle__row${f.visible ? '' : ' is-hidden'}${(editing ? f.id === store.activeFloorId : f.id === store.focusFloorId && visibleCount > 1) ? ' is-active' : ''}${routeFloors.has(f.id) ? ' is-route' : ''}${f.id === hereFloor ? ' is-here' : ''}`,
+      },
+        h('button', {
+          class: 'floor-toggle__name',
+          title: editing ? `Edit ${fullLabel}` : f.id === store.focusFloorId ? `Show all floors equally` : `Focus on ${fullLabel}`,
+          'aria-label': f.id === hereFloor ? `${fullLabel}, you are here` : undefined,
+          'aria-pressed': editing ? undefined : String(f.id === store.focusFloorId),
+          onclick: () => {
+            // Play: tap a floor to bring it forward (others fade); tap it again to even them out.
+            if (!editing) {
+              const again = f.id === store.focusFloorId && f.visible;
               if (!f.visible) this.setVisible(f.id, true);
-              // Visitors too: the chosen floor becomes the "current floor" for labels.
+              store.setFocusFloor(again ? null : f.id);
               store.setActiveFloor(f.id);
-              store.focus('floor', f.id);
-            },
-          }, h('span', { class: 'floor-toggle__label', text: label }), f.id === hereFloor ? h('span', { class: 'floor-toggle__here', 'aria-hidden': 'true' }, icon('pin')) : null),
-          h('button', {
-            class: 'floor-toggle__eye', 'aria-pressed': String(f.visible),
-            title: f.visible ? `Hide ${label}` : `Show ${label}`, 'aria-label': f.visible ? `Hide ${label}` : `Show ${label}`,
-            onclick: () => this.setVisible(f.id, !f.visible),
-          }, icon(f.visible ? 'eye' : 'eyeOff')));
-      }));
+              if (!again) store.focus('floor', f.id);
+              return;
+            }
+            this.activateEditFloor(f);
+          },
+        }, h('span', { class: 'floor-toggle__label', text: label }), f.id === hereFloor ? h('span', { class: 'floor-toggle__here', 'aria-hidden': 'true' }, icon('pin')) : null),
+        h('button', {
+          class: 'floor-toggle__eye', 'aria-pressed': String(f.visible),
+          title: f.visible ? `Hide ${fullLabel}` : `Show ${fullLabel}`, 'aria-label': f.visible ? `Hide ${fullLabel}` : `Show ${fullLabel}`,
+          onclick: () => this.setVisible(f.id, !f.visible),
+        }, icon(f.visible ? 'eye' : 'eyeOff')));
+    };
+
+    if (inMenu) {
+      const groups: { key: string; name: string; ic: 'layers' | 'building'; floors: Floor[] }[] = [];
+      const siteFloors = store.floorsIn(null);
+      if (siteFloors.length) groups.push({ key: 'site', name: 'Site', ic: 'layers', floors: siteFloors });
+      for (const b of store.buildings()) {
+        const bf = store.floorsIn(b.id);
+        if (bf.length) groups.push({ key: `b:${b.id}`, name: b.name, ic: 'building', floors: bf });
+      }
+      const items: HTMLElement[] = [];
+      for (const g of groups) {
+        const activeIdx = g.floors.findIndex((f) => f.id === store.activeFloorId);
+        const isCurrent = activeIdx !== -1;
+        const canStep = g.floors.length > 1;
+        items.push(
+          h('div', { class: `floor-toggle__group${isCurrent ? ' is-current' : ''}` },
+            icon(g.ic),
+            h('span', { class: 'floor-toggle__group-name', text: g.name }),
+            canStep && h('button', {
+              class: 'floor-toggle__step', type: 'button',
+              title: 'Floor below', 'aria-label': `${g.name}: floor below`,
+              dataset: { step: `${g.key}:down` },
+              disabled: isCurrent && activeIdx === 0,
+              onclick: () => this.stepGroup(g.floors, -1),
+            }, icon('down')),
+            canStep && h('button', {
+              class: 'floor-toggle__step', type: 'button',
+              title: 'Floor above', 'aria-label': `${g.name}: floor above`,
+              dataset: { step: `${g.key}:up` },
+              disabled: isCurrent && activeIdx === g.floors.length - 1,
+              onclick: () => this.stepGroup(g.floors, 1),
+            }, icon('up'))),
+          ...g.floors.slice().reverse().map((f) => renderRow(f, true)),
+        );
+      }
+      this.list.replaceChildren(...items);
+    } else {
+      this.list.replaceChildren(...floors.map((f) => renderRow(f, false)));
+    }
+
     this.allBtn.textContent = allShown ? 'Route floors' : 'Show all';
     this.allBtn.hidden = allShown && (!routeFloors.size || routeFloors.size >= floors.length);
     this.allBtn.onclick = () => {
@@ -89,6 +143,29 @@ export class FloorToggle {
     const active = this.list.querySelector<HTMLElement>('.is-active');
     if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     else this.list.scrollLeft = 0;
+    if (focusedStep) {
+      const btn = this.list.querySelector<HTMLButtonElement>(`button[data-step="${CSS.escape(focusedStep)}"]`);
+      if (btn && !btn.disabled) btn.focus();
+    }
+  }
+
+  private activateEditFloor(f: Floor, select = false) {
+    if (!f.visible) this.setVisible(f.id, true);
+    if (select) store.select({ kind: 'floor', id: f.id });
+    else store.setActiveFloor(f.id);
+    store.focus('floor', f.id);
+  }
+
+  private stepGroup(floors: Floor[], dir: -1 | 1) {
+    const idx = floors.findIndex((f) => f.id === store.activeFloorId);
+    const target = idx === -1 ? groundFloor(floors) : floors[idx + dir];
+    if (!target) return;
+    if (this.editHost) this.editHost.dataset.keepOpen = '1';
+    try {
+      this.activateEditFloor(target, true);
+    } finally {
+      if (this.editHost) delete this.editHost.dataset.keepOpen;
+    }
   }
 
   private setVisible(id: string, visible: boolean) {

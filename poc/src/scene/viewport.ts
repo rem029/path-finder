@@ -392,7 +392,7 @@ export class Viewport {
     this.cube.render();
     // Every few frames: hide labels that collide with each other or with the floating panels.
     if (++this.cullFrame % 8 === 0) {
-      const obstacles = [...this.host.querySelectorAll<HTMLElement>('.floor-toggle:not([hidden]), .view-cube, .visitor-views, .labels-menu:not([hidden]), .palette:not([hidden]), .tidy-badge:not([hidden])')]
+      const obstacles = [...this.host.querySelectorAll<HTMLElement>('.floor-toggle:not([hidden]), .view-cube, .visitor-views, .labels-menu:not([hidden]), .palette:not([hidden]), .tidy-badge:not([hidden]), .quick-bar:not([hidden])')]
         .concat([...document.querySelectorAll<HTMLElement>('#where, #topbar .map-chip')])
         .map((e) => e.getBoundingClientRect()).filter((r) => r.width && r.height);
       this.mapView.cullLabels(obstacles);
