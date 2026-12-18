@@ -6,27 +6,23 @@ import { holeRadii, shapeOutline, shapeRadii } from '../core/shape.ts';
 import { blockCellBounds, blockOutline, blockRotation, isPlainBox, pointInPolygon, polygonArea, trimsTo } from '../core/blockShape.ts';
 import type { FloorShape } from '../core/types.ts';
 import { store } from '../core/store.ts';
+import { getSettings, setSettings, type LabelMode } from '../core/settings.ts';
 import { buildingOf, floorPlacement, floorsIn, storeyHeight } from '../core/buildings.ts';
 import { gapRects, type WalkwayCheck } from '../core/walkways.ts';
-import { floorWallSegments, roomDoor, roomWallSegments, type WallSegment } from '../core/walls.ts';
-import type { Block, BlockType, Floor } from '../core/types.ts';
+import { floorWallSegments, roomDoor, roomWallSegments, type RoomDoor, type WallSegment } from '../core/walls.ts';
+import type { Block, BlockDoor, BlockType, Floor } from '../core/types.ts';
 import { TYPE_DEFAULTS, isConnector, isPoint, isStartPoint, logoSrc, visitorRole } from '../core/types.ts';
 import { blockColor, contrast, mix, themeOf } from '../core/theme.ts';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 
-/** all: every visible floor · floor: the current floor only · off: only route, selection and "you are here". */
-export type LabelMode = 'all' | 'floor' | 'off';
+export type { LabelMode };
 export const LABEL_MODES: { value: LabelMode; label: string; hint: string }[] = [
   { value: 'floor', label: 'Current floor', hint: 'Labels on the floor you are looking at' },
   { value: 'all', label: 'All floors', hint: 'Labels on every floor shown' },
   { value: 'off', label: 'Off', hint: 'Only the route and the selected place' },
 ];
-const readLabelMode = (): LabelMode => {
-  const v = localStorage.getItem('wayfinder:labels');
-  return v === 'all' || v === 'off' ? v : 'floor';
-};
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1).translate(0.5, 0.5, 0.5);
 const UNIT_EDGES = new THREE.EdgesGeometry(UNIT_BOX);
@@ -127,13 +123,13 @@ export class MapView {
   routeFloors: Set<string> | null = null;
   /** In play mode with a route, only these blocks keep their labels. */
   routeLabels: Set<string> | null = null;
-  /** Which labels show (saved per browser). Route, selection and highlight labels always stay. */
-  labelMode: LabelMode = readLabelMode();
+  /** Which labels show (saved per browser in the editor). Route, selection and highlight labels always stay. */
+  labelMode: LabelMode = store.readOnly ? 'floor' : getSettings().labels;
   get showLabels() { return this.labelMode !== 'off'; }
 
   setLabelMode(mode: LabelMode) {
     this.labelMode = mode;
-    localStorage.setItem('wayfinder:labels', mode);
+    if (!store.readOnly) setSettings({ labels: mode });
     this.applyStyles();
   }
 
@@ -369,6 +365,19 @@ export class MapView {
     this.floors.set(floor.id, { group, slab, grid, outline, tag, walls: [], inv });
   }
 
+  /** Creates one thin wall mesh for a floor or room outline. */
+  private makeWallMesh(segments: WallSegment[], height: number, color: string, wallBlockId?: string): THREE.Mesh | null {
+    const geo = wallSegmentsGeometry(segments);
+    if (!geo) return null;
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.8, metalness: 0 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.scale.set(1, height, 1);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData = { wallHeight: height, ...(wallBlockId ? { wallBlockId } : {}) };
+    return mesh;
+  }
+
   /** Builds thin outline walls for a floor (`floor.walls`) and any walled rooms (`room.walls`) on it. */
   private buildFloorWalls(floor: Floor) {
     const f = this.floors.get(floor.id);
@@ -377,14 +386,8 @@ export class MapView {
     const theme = themeOf(map.settings.theme);
     const blocksOnFloor = map.blocks.filter((b) => b.floorId === floor.id);
     const addWalls = (segments: WallSegment[], height: number, color: string, wallBlockId?: string) => {
-      const geo = wallSegmentsGeometry(segments);
-      if (!geo) return;
-      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.8, metalness: 0 });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.scale.set(1, height, 1);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.userData = { wallHeight: height, ...(wallBlockId ? { wallBlockId } : {}) };
+      const mesh = this.makeWallMesh(segments, height, color, wallBlockId);
+      if (!mesh) return;
       f.group.add(mesh);
       f.walls.push(mesh);
     };
@@ -399,6 +402,48 @@ export class MapView {
       const h = b.height < 2 ? 3 : b.height;
       addWalls(roomWallSegments(b, door, floor), h, mix(blockColor(theme, 'room', b.color), '#000000', 0.25), b.id);
     }
+  }
+
+  /** Rebuilds one walled room's thin wall mesh using `door` (or the room's stored door when null). */
+  previewRoomDoor(blockId: string, door: BlockDoor | null): RoomDoor | null {
+    const map = store.map;
+    const b = store.block(blockId);
+    const floor = b ? store.floor(b.floorId) : null;
+    const f = floor ? this.floors.get(floor.id) : null;
+    if (!map || !b || !floor || !f || b.type !== 'room' || !b.walls) return null;
+
+    for (let i = f.walls.length - 1; i >= 0; i--) {
+      const w = f.walls[i];
+      if (w.userData.wallBlockId !== blockId) continue;
+      w.removeFromParent();
+      w.geometry.dispose();
+      (w.material as THREE.Material).dispose();
+      f.walls.splice(i, 1);
+    }
+
+    const blocksOnFloor = map.blocks.filter((x) => x.floorId === floor.id);
+    const candidate = door ? { ...b, door } : b;
+    const resolved = roomDoor(candidate, blocksOnFloor, floor);
+    const theme = themeOf(map.settings.theme);
+    const h = b.height < 2 ? 3 : b.height;
+    const mesh = this.makeWallMesh(
+      roomWallSegments(b, resolved, floor),
+      h,
+      mix(blockColor(theme, 'room', b.color), '#000000', 0.25),
+      b.id,
+    );
+    if (mesh) {
+      const editing = store.mode === 'edit' && !store.readOnly;
+      const hideWalls = editing && store.hiddenTypes.has('wall');
+      const dim = editing ? floor.id !== store.activeFloorId : false;
+      mesh.visible = !hideWalls && !store.isHiddenInEditor(b);
+      mesh.scale.y = editing ? h : Math.min(h, WALL_CUTAWAY_HEIGHT);
+      this.fade(mesh.material as THREE.Material, dim ? DIM_OPACITY : 1);
+      mesh.castShadow = !dim && mesh.scale.y > 0.1;
+      f.group.add(mesh);
+      f.walls.push(mesh);
+    }
+    return resolved;
   }
 
   private buildBlock(b: Block) {
@@ -447,7 +492,7 @@ export class MapView {
       walkwayEdges.position.y = 0.002 / Math.max(b.height, 0.01);
       mesh.add(walkwayEdges);
     }
-    mesh.userData = { blockId: b.id, floorId: b.floorId, edges: shaped?.edges, center: shaped?.center, baseColor, walkwayEdges };
+    mesh.userData = { blockId: b.id, floorId: b.floorId, edges: shaped?.edges, center: shaped?.center, baseColor, walkwayEdges, geoW: b.w, geoH: b.h };
     floor.group.add(mesh);
     this.blockMeshes.set(b.id, mesh);
 
@@ -468,6 +513,33 @@ export class MapView {
       this.labels.set(b.id, label);
       this.placeLabel(b.id);
     }
+  }
+
+  /** Live-updates a block mesh while dragging or stretching (re-extrudes rotated shapes so they never shear). */
+  setBlockTransform(b: Block, x: number, y: number, w: number, h: number) {
+    const mesh = this.blockMeshes.get(b.id);
+    if (!mesh) return;
+    const flat = b.type === 'walkway';
+    mesh.position.set(x, flat ? 0.004 : 0, y);
+    mesh.scale.set(w, b.height, h);
+    if (!isPoint(b.type) && blockRotation(b) !== 0 && (mesh.userData.geoW !== w || mesh.userData.geoH !== h)) {
+      const floorData = store.floor(b.floorId);
+      const shaped = shapedBlock({ ...b, x, y, w, h }, floorData);
+      if (mesh.userData.edges) {
+        mesh.geometry.dispose();
+        (mesh.userData.edges as THREE.BufferGeometry).dispose();
+      }
+      mesh.geometry = shaped.geometry;
+      mesh.userData.edges = shaped.edges;
+      mesh.userData.center = shaped.center;
+      mesh.userData.geoW = w;
+      mesh.userData.geoH = h;
+      if (this.selectionEdges.parent === mesh) this.selectionEdges.geometry = shaped.edges;
+      const we = mesh.userData.walkwayEdges as THREE.LineSegments | undefined;
+      if (we) we.geometry = shaped.edges;
+    }
+    mesh.updateWorldMatrix(true, false);
+    this.placeLabel(b.id);
   }
 
   /** Keeps a block's label centred on top of its mesh (also used live while dragging). */

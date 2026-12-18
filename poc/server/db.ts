@@ -220,6 +220,7 @@ function formJson(b: Block) {
   if (b.notice) f.notice = b.notice;
   if (b.closed) f.closed = true;
   if (b.walls) f.walls = true;
+  if (b.door) f.door = b.door;
   return Object.keys(f).length ? JSON.stringify(f) : null;
 }
 

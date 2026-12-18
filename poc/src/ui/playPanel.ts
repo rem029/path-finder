@@ -1,5 +1,6 @@
 import { findRoute, type RouteStep } from '../core/pathfinder.ts';
 import { buildingOf, floorElevation, toSite } from '../core/buildings.ts';
+import { formatDistance, onSettings } from '../core/settings.ts';
 import { store } from '../core/store.ts';
 import { h, icon } from './dom.ts';
 import { hasDetails, isDestination, isStartPoint, logoSrc, safeUrl, visitorRole, type Block } from '../core/types.ts';
@@ -57,6 +58,7 @@ export class PlayPanel {
       if (m === 'play') this.render();
     });
     store.on('route', () => store.mode === 'play' && this.render());
+    if (!store.readOnly) onSettings(() => store.mode === 'play' && this.render());
     document.body.append(this.live);
   }
 
@@ -299,7 +301,7 @@ export class PlayPanel {
       h('span', { text: 'Step-free (avoid stairs)' }));
 
     this.el.replaceChildren(
-      sheetHead(store.readOnly ? 'Find your way' : 'Wayfinding', route?.found ? `${Math.round(route.distance)} m · ${route.floorChanges} floor change${route.floorChanges === 1 ? '' : 's'}` : store.readOnly ? 'Where do you want to go?' : 'Pick a start and destination'),
+      sheetHead(store.readOnly ? 'Find your way' : 'Wayfinding', route?.found ? `${this.dist(route.distance)} · ${route.floorChanges} floor change${route.floorChanges === 1 ? '' : 's'}` : store.readOnly ? 'Where do you want to go?' : 'Pick a start and destination'),
       h('div', { class: 'panel__body' },
         h('div', { class: `route-picker${here ? ' route-picker--locked' : ''}` }, from, to, here ? null : swap),
         avoid,
@@ -640,13 +642,17 @@ export class PlayPanel {
     return Math.max(1, Math.round(seconds / 60));
   }
 
+  private dist(metres: number) {
+    return store.readOnly ? `${Math.round(metres)} m` : formatDistance(metres);
+  }
+
   private result() {
     const route = store.route!;
     const seconds = route.distance / WALK_SPEED + route.steps.reduce((s, st) => s + (st.kind === 'connector' ? LEVEL_SECONDS[st.type] ?? 20 : 0), 0);
     const minutes = Math.max(1, Math.round(seconds / 60));
     return h('div', { class: 'route-result' },
       h('div', { class: 'route-summary' },
-        stat(`${Math.round(route.distance)} m`, 'distance'),
+        stat(this.dist(route.distance), 'distance'),
         stat(`~${minutes} min`, 'walking'),
         stat(String(route.floorChanges), route.floorChanges === 1 ? 'floor change' : 'floor changes')),
       h('ol', { class: 'route-steps' }, ...route.steps.map((s) => this.step(s))),
@@ -663,8 +669,8 @@ export class PlayPanel {
           : stepItem('pin', 'from', `Start at ${s.label}`, floorName(s.floorId), focus('block', store.route!.fromId));
       case 'walk':
         return s.along
-          ? stepItem('walk', 'walk', `Walk ${Math.round(s.distance)} m along ${s.along.label}`, floorName(s.floorId), focus('block', s.along.blockId))
-          : stepItem('walk', 'walk', `Walk ${Math.round(s.distance)} m`, floorName(s.floorId), focus('floor', s.floorId));
+          ? stepItem('walk', 'walk', `Walk ${this.dist(s.distance)} along ${s.along.label}`, floorName(s.floorId), focus('block', s.along.blockId))
+          : stepItem('walk', 'walk', `Walk ${this.dist(s.distance)}`, floorName(s.floorId), focus('floor', s.floorId));
       case 'connector':
         if (s.type === 'doorway') {
           const map = store.map;

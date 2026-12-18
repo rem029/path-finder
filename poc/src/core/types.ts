@@ -4,6 +4,12 @@
  */
 export type BlockType = 'room' | 'walkway' | 'obstacle' | 'stairs' | 'escalator' | 'kiosk' | 'marker' | 'wall' | 'elevator' | 'doorway';
 export type Direction = 'up' | 'down' | 'both';
+export type DoorSide = 'top' | 'right' | 'bottom' | 'left';
+export const DOOR_SIDES: DoorSide[] = ['top', 'right', 'bottom', 'left'];
+export interface BlockDoor {
+  side: DoorSide;
+  at: number;
+}
 /** Visible outline of a block inside its cells (see blockShape.ts). */
 export type BlockShape = 'rect' | 'oval' | 'triangle' | 'hexagon' | 'custom';
 export const BLOCK_SHAPE_VALUES: BlockShape[] = ['rect', 'oval', 'triangle', 'hexagon', 'custom'];
@@ -70,6 +76,12 @@ export interface Block {
   closed?: boolean;
   /** Rooms: thin walls along the outline with a door opening. Absent = no walls. */
   walls?: boolean;
+  /**
+   * Rooms with walls only: custom door position; `side` is in the room's own (unturned) frame so
+   * it turns with the room, and `at` is 0..1 along that side (left→right for top/bottom,
+   * top→bottom for left/right, in the unturned frame). Absent = automatic door.
+   */
+  door?: BlockDoor;
 }
 
 export interface InfoRow {

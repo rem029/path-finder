@@ -426,6 +426,7 @@ export class Viewport {
     this.mapView.tick(this.clock.elapsedTime);
     const camera = this.cam.camera;
     if (this.tools.gizmo.camera !== camera) this.tools.gizmo.camera = camera;
+    this.tools.updateHandles();
     this.renderer.render(this.scene, camera);
     this.labels.render(this.scene, camera);
     this.cube.render();

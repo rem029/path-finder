@@ -1,3 +1,5 @@
+import { fitMessage } from '../core/placement.ts';
+import { getSettings, onSettings } from '../core/settings.ts';
 import { store } from '../core/store.ts';
 import type { DrawPreset, PlaceMode, Tool } from '../core/store.ts';
 import type { BlockType } from '../core/types.ts';
@@ -62,6 +64,7 @@ export class Palette {
   private hint: HTMLElement;
   private tools: EditorTools;
   private modeButtons = new Map<PlaceMode, HTMLButtonElement>();
+  private snapBtn: HTMLButtonElement;
   private blockToggle: HTMLButtonElement;
   private blocksMenu: HTMLElement;
   private blockEntries: { el: HTMLButtonElement; type: BlockType; preset: DrawPreset }[] = [];
@@ -94,7 +97,7 @@ export class Palette {
       onclick: () => (this.floorMenu.hidden ? this.openFloors() : this.closeFloors()),
     }, this.floorLabel) as HTMLButtonElement;
 
-    // 1. Mode: Draw | Drag segmented switch.
+    // 1. Mode: Draw | Place segmented switch (keeps stored 'drag' value).
     const modeBtn = (mode: PlaceMode, label: string, tip: string) => {
       const b = h('button', {
         class: 'seg__btn', type: 'button', text: label, title: tip, 'aria-pressed': 'false',
@@ -105,7 +108,16 @@ export class Palette {
     };
     const modeGroup = h('div', { class: 'seg palette__mode', role: 'group', 'aria-label': 'Placement mode' },
       modeBtn('draw', 'Draw', 'Pick a block, then drag on the floor to draw it'),
-      modeBtn('drag', 'Drag', 'Drag a block from the bar onto the floor'));
+      modeBtn('drag', 'Place', 'Pick a block, then click the floor to place it'));
+
+    this.snapBtn = h('button', {
+      class: 'btn palette__snap',
+      type: 'button',
+      text: 'Snap',
+      title: 'Snap to centres and edges (hold Alt to skip)',
+      'aria-pressed': String(store.snap),
+      onclick: () => store.setSnap(!store.snap),
+    }) as HTMLButtonElement;
 
     // 2. Blocks: one button + sectioned menu above it.
     this.blocksMenu = h('div', { class: 'block-menu', role: 'menu', 'aria-label': 'Blocks', hidden: true },
@@ -213,6 +225,7 @@ export class Palette {
 
     this.el.replaceChildren(
       modeGroup,
+      this.snapBtn,
       h('span', { class: 'palette__sep', 'aria-hidden': 'true' }),
       this.blockToggle,
       this.shapeGroup,
@@ -224,17 +237,19 @@ export class Palette {
     store.on('activeFloor', () => {
       if (!this.floorMenu.dataset.keepOpen) this.closeFloors();
     });
-    for (const ev of ['tool', 'activeFloor', 'mode', 'map'] as const) store.on(ev, () => this.sync());
+    for (const ev of ['tool', 'activeFloor', 'mode', 'map', 'view'] as const) store.on(ev, () => this.sync());
+    onSettings(() => this.sync());
+    this.tools.onPlaceState(() => this.sync());
     this.sync();
   }
 
   private pickBlockType(t: BlockType, preset: DrawPreset = null) {
-    if (store.placeMode === 'drag') {
-      store.setDrawType(t, preset);
-    } else if (store.tool === 'draw' && store.drawType === t && store.drawPreset === preset) {
+    const nextPreset = t === 'room' ? preset : null;
+    const activeBuild = store.tool === 'draw' || store.tool === 'place';
+    if (activeBuild && store.drawType === t && store.drawPreset === nextPreset) {
       store.setTool('move');
     } else {
-      store.setTool('draw', t, preset);
+      store.pickBlock(t, preset);
     }
     this.closeBlocks(true);
   }
@@ -333,25 +348,40 @@ export class Palette {
     }
     this.dragPill.style.left = `${e.clientX}px`;
     this.dragPill.style.top = `${e.clientY}px`;
-    this.tools.dragGhost(d.type, e);
+    const spot = this.tools.ghostAt(d.type, e, false);
+    this.dragPill.classList.toggle('is-ok', !!spot?.fit.ok);
+    this.dragPill.classList.toggle('is-bad', !!spot && !spot.fit.ok);
+    const reason = spot && !spot.fit.ok && store.map ? fitMessage(store.map, spot.fit) : '';
+    this.dragPill.replaceChildren(
+      h('span', { class: swatchClass(d.type, d.preset), style: `--c:${TYPE_DEFAULTS[d.type].color}` }),
+      h('span', { text: blockName(d.type, d.preset) }),
+      ...(reason ? [h('span', { class: 'drag-pill__reason', text: reason })] : []),
+    );
   };
 
   private onDragUp = (e: PointerEvent) => {
     const d = this.drag;
     if (!d || e.pointerId !== d.pointerId) return;
     const wasActive = d.active;
-    const type = d.type;
-    const spot = wasActive ? this.tools.dragGhost(type, e) : null;
+    const { type, preset } = d;
+    const spot = wasActive ? this.tools.ghostAt(type, e, false) : null;
     this.cleanupDrag(d.pointerId);
     if (!wasActive) return;
     window.setTimeout(() => { this.suppressClick = false; }, 0);
-    if (!spot || !store.activeFloorId) return;
-    const block = store.addBlock(type, store.activeFloorId, spot.x, spot.y, spot.w, spot.h);
+    if (!spot || !store.map) return;
+    if (!spot.fit.ok) {
+      toast(fitMessage(store.map, spot.fit));
+      if (store.tool === 'place' && e.pointerType !== 'touch') this.tools.ghostAt(store.drawType, e, true);
+      return;
+    }
+    if (spot.floorId !== store.activeFloorId) store.setActiveFloor(spot.floorId);
+    const block = store.addBlock(type, spot.floorId, spot.x, spot.y, spot.w, spot.h, spot.rotation);
     if (block.type === 'doorway') {
       const partner = store.linkedBlocks(block)[0];
       if (partner) toast(`Linked to ${store.floorTitle(partner.floorId)}`);
     }
-    if (store.tool !== 'move') store.setTool('move');
+    store.setTool('place', type, preset);
+    if (e.pointerType !== 'touch') this.tools.ghostAt(type, e, true);
   };
 
   private onDragCancel = (e: PointerEvent) => {
@@ -376,8 +406,9 @@ export class Palette {
     const type = this.drag?.type ?? store.drawType;
     this.drag = null;
     this.syncMode();
-    this.tools.dragGhost(type, null);
+    this.tools.ghostAt(type, null);
     this.dragPill.hidden = true;
+    this.dragPill.classList.remove('is-ok', 'is-bad');
     document.body.classList.remove('is-dragging-block');
     try {
       if (this.blockToggle.hasPointerCapture(pointerId)) this.blockToggle.releasePointerCapture(pointerId);
@@ -389,7 +420,7 @@ export class Palette {
   }
 
   private syncMode() {
-    const placing = (store.mode === 'edit' && store.tool === 'draw') || !!this.drag?.active;
+    const placing = (store.mode === 'edit' && (store.tool === 'draw' || store.tool === 'place')) || !!this.drag?.active;
     this.modeButtons.forEach((b, m) => {
       const chosen = store.placeMode === m;
       b.classList.toggle('is-active', chosen && placing);
@@ -406,9 +437,13 @@ export class Palette {
       this.cancelDrag();
     }
     const drawing = store.mode === 'edit' && store.tool === 'draw';
+    const placing = store.mode === 'edit' && store.tool === 'place';
+    const building = drawing || placing;
     const dragMode = store.placeMode === 'drag';
 
     this.syncMode();
+    this.snapBtn.classList.toggle('is-active', store.snap);
+    this.snapBtn.setAttribute('aria-pressed', String(store.snap));
 
     const curType = store.drawType;
     const curPreset = store.drawPreset;
@@ -419,10 +454,10 @@ export class Palette {
       h('span', { class: 'block-pick__name', text: curName }),
       icon('up', 'icon block-pick__chev'),
     );
-    this.blockToggle.classList.toggle('is-active', drawing);
+    this.blockToggle.classList.toggle('is-active', building);
     this.blockToggle.classList.toggle('is-draggable', dragMode);
     this.blockToggle.title = dragMode
-      ? `${curName}: drag onto the floor, or click to pick another block`
+      ? `${curName}: click to pick a block, or drag onto the floor`
       : `${curName}: click to choose a block type`;
     this.blockToggle.setAttribute('aria-label', `Block: ${curName}`);
 
@@ -430,7 +465,7 @@ export class Palette {
     for (const { el, type, preset } of this.blockEntries) {
       const active = store.drawType === type && store.drawPreset === preset;
       el.classList.toggle('is-active', active);
-      el.classList.toggle('is-drawing', drawing && active);
+      el.classList.toggle('is-drawing', building && active);
       el.setAttribute('aria-checked', String(active));
     }
 
@@ -457,13 +492,15 @@ export class Palette {
 
     const keys = (...parts: (string | [string])[]) =>
       parts.map((p) => (Array.isArray(p) ? h('kbd', { text: p[0] }) : document.createTextNode(p)));
-    const draggingHint = store.mode === 'edit' && dragMode && !drawing;
+    const placeModeIdle = store.mode === 'edit' && dragMode && !building;
+    const touch = COARSE || this.tools.isTouchMode;
     let content: Node[];
-    if (COARSE) {
+    if (touch) {
       content = keys(
         store.mode === 'play' ? 'Tap a room for the start, then the destination'
         : drawing ? (isPoint(curType) ? `Tap a walkway to place a ${INFO[curType].name.toLowerCase()} · tap ${INFO[curType].name} again to stop` : `Drag on ${floor?.name ?? 'the floor'} to draw · tap the block again to stop`)
-        : draggingHint ? 'Drag a block from the bar onto the floor'
+        : placing ? `Tap to move the ${curName.toLowerCase()} · Place to drop it`
+        : placeModeIdle ? 'Pick a block to place it'
         : '1 finger orbit · 2 fingers pan, pinch zoom, twist rotate · tap to select');
     } else if (store.mode === 'play') {
       content = keys('Click a room to set the start, then another for the destination · ', ['Ctrl P'], ' stop');
@@ -471,10 +508,15 @@ export class Palette {
       content = isPoint(curType)
         ? keys(`Click a walkway to place a ${curName.toLowerCase()} · `, ['Esc'], ' stop')
         : keys(`Drag on ${floor?.name ?? 'the floor'} to draw a ${curName.toLowerCase()} · `, ['Esc'], ' stop drawing');
-    } else if (draggingHint) {
-      content = keys(`Drag a block from the bar onto ${floor?.name ?? 'the floor'}`);
+    } else if (placing) {
+      content = keys(`Click to place a ${curName.toLowerCase()} · `, ['Esc'], ' stop');
+    } else if (placeModeIdle) {
+      content = keys('Pick a block to place it');
     } else {
-      content = keys(['Drag'], ' pan · ', ['Alt'], '+drag orbit · ', ['Right'], '-drag look, +', ['WASD'], ' fly · ', ['Scroll'], ' zoom · ', ['F'], ' focus');
+      const { leftDrag, rightDrag } = getSettings();
+      const other = leftDrag === 'pan' ? 'orbit' : 'pan';
+      const right: (string | [string])[] = rightDrag === 'look' ? [['Right'], '-drag look, +', ['WASD'], ' fly · '] : [['Right'], `-drag ${rightDrag} · `];
+      content = keys(['Drag'], ` ${leftDrag} · `, ['Alt'], `+drag ${other} · `, ...right, ['Scroll'], ' zoom · ', ['F'], ' focus');
     }
     this.hint.replaceChildren(...content);
   }

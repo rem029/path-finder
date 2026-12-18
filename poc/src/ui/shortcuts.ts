@@ -1,3 +1,4 @@
+import { getSettings } from '../core/settings.ts';
 import { store } from '../core/store.ts';
 import { BLOCK_TYPES } from '../core/types.ts';
 import type { Viewport } from '../scene/viewport.ts';
@@ -95,10 +96,10 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
       }
       return;
     }
-    // Arrow keys nudge the selection one cell (Shift: five).
+    // Arrow keys nudge the selection by the configured step (Shift: 5×).
     if (!ctrl && !e.altKey && ids.length && e.key.startsWith('Arrow')) {
       e.preventDefault();
-      const step = e.shiftKey ? 5 : 1;
+      const step = getSettings().nudge * (e.shiftKey ? 5 : 1);
       const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key as 'ArrowLeft'];
       if (d) store.moveBlocks(ids, d[0], d[1], 'nudge');
       return;
@@ -116,14 +117,21 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
     }
     if (key === 't') { e.preventDefault(); runTidy(store.activeFloorId); return; }
 
+    if (store.tool === 'place') {
+      if (key === 'r') { e.preventDefault(); store.turnPlace(); return; }
+      if (e.key === '-' || e.key === '_') { e.preventDefault(); store.scalePlace(-1); return; }
+      if (e.key === '=' || e.key === '+') { e.preventDefault(); store.scalePlace(1); return; }
+    }
+
     if (key === 'q') store.setTool('hand');
     else if (key === 'w') store.setTool('move');
     else if (key === 'r') store.setTool('scale');
     else if (key === 'e') store.setTool('rotate');
-    else if (/^[1-9]$/.test(e.key) && BLOCK_TYPES[Number(e.key) - 1]) store.setTool('draw', BLOCK_TYPES[Number(e.key) - 1]);
-    else if (e.key === '0' && BLOCK_TYPES[9]) store.setTool('draw', BLOCK_TYPES[9]);
+    else if (/^[1-9]$/.test(e.key) && BLOCK_TYPES[Number(e.key) - 1]) store.pickBlock(BLOCK_TYPES[Number(e.key) - 1]);
+    else if (e.key === '0' && BLOCK_TYPES[9]) store.pickBlock(BLOCK_TYPES[9]);
     else if (e.key === 'Escape') {
-      if (store.tool === 'draw') store.setTool('move');
+      if (vp.tools.cancelDrag()) return;
+      if (store.tool === 'draw' || store.tool === 'place') store.setTool('move');
       else store.select(null);
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       if (ids.length) { e.preventDefault(); store.deleteBlocks(ids); }
