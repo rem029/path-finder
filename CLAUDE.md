@@ -95,5 +95,5 @@ part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host cont
 `/v/demo-riverside-campus` (plan 03: buildings, walls, lifts, entrances and a skybridge).
 
 ## Next
-Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (done). No plan is open: ask the user what comes next.
+Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (done) → 05 place and turn blocks (planned, ready to start).
 See `docs/plans/README.md` for the status of each.

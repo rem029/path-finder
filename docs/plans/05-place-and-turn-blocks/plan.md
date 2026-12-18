@@ -1,0 +1,188 @@
+# 05 · Place and turn blocks: drag from the bar, quick actions, any-angle rotation, automatic doorways
+
+Status: Planned (2026-12-18). Questions answered 2026-12-18 (see Decisions); ready to start when asked.
+
+## Goal
+
+1. **Rotate any block and any building**, freely or in steps (e.g. a shop turned 25° to follow a curved
+   street, or a building that sits at an angle on its site).
+2. **Drag blocks from the bottom bar into the scene.** Press a block in the bar (Room, Walkway,
+   Stairs…), drag it onto the floor and let go: a block of the default size is placed there.
+   Clicking a block in the bar to draw it stays as it is.
+3. **Quick actions on a clicked block.** When a block is selected in the scene, a small floating bar
+   shows next to it with Move, Scale, Rotate and the other common actions. It works by touch (iPad) as
+   well as with a mouse, so you don't need the top toolbar or shortcuts.
+4. **A doorway drawn inside a building also makes the door in the floor outside**, so an entrance is one
+   step, wherever in the building it is drawn.
+
+## Decisions (answered 2026-12-18)
+
+1. **Rotation: free and by step.**
+   - The rotate gizmo and the Inspector have a "Snap" switch (15° steps), on by default.
+   - With Snap off the angle is free. Shift flips the switch while dragging.
+   - Turn 90° stays as a quick button.
+2. **Several blocks rotate as a group** around the selection's centre, like Figma.
+3. **Quick actions:**
+   - Move, Scale, Rotate, Duplicate, Delete.
+   - **Group** / **Ungroup**.
+   - For stairs, escalators and lifts, **Add on floor above** / **Add on floor below**.
+4. **Doorway inside a building:**
+   - Drawing it also creates the door on the floor outside at the same spot (usually the site).
+   - If it was drawn away from the building's edge, it first moves to the nearest edge, so the door is in
+     the building's wall and the outside door can be reached.
+5. **Buildings rotate like blocks: free or by step.** Not every building sits square to the site, so the
+   90° buttons become a Rotation field with the same Snap switch.
+
+## Today
+
+- A block is an axis-aligned box of cells: `x, y, w, h` on its floor's grid. Triangles and hexagons have
+  `turn` (0–3 quarter turns); every other shape can only swap W and H.
+- Buildings have `turn` (0–3). `toSite` / `fromSite` (`src/core/buildings.ts`) map cells between a
+  building floor and the site with quarter turns only.
+- Cells a block covers come from `blockCellTest` / `blockCellFull` (`src/core/blockShape.ts`), which
+  already handles ovals, triangles, hexagons and custom outlines inside the block's box.
+- About 25 places loop over `x … x + w, y … y + h` and assume the block stays inside that box:
+  - `pathfinder.ts` (5)
+  - `walls.ts` (2)
+  - `walkways.ts`
+  - `store.ts` (2)
+  - `editorTools.ts` (2)
+  - `mapView.ts`
+  - `inspector.ts`
+  - `buildings.ts`
+  - `ring.ts`
+  - `tree.ts`
+  - the seeds
+- The bottom bar (`src/ui/palette.ts`) only has click-to-draw. The Move / Scale gizmo
+  (`editorTools.ts`, three.js `TransformControls`) is picked from the top toolbar (`W`, `R`). Buildings
+  can be dragged with the Move tool (built 2026-12-18).
+- New doorways auto-link only to a floor of another container at the same height under the doorway's
+  centre (`addDoorwayOtherSideIn`, limit 0.5 m).
+
+## 1 · Rotation for blocks
+
+**Model.** A new block field, `rotation?: number`, in degrees clockwise, in the range −180 to 180.
+Absent = 0, so old maps load unchanged.
+- `x, y, w, h` stay the block's own size before turning, around the same centre. Turning a block
+  never changes its size.
+- `turn` on triangles and hexagons is read as `turn × 90` into `rotation`; new saves write `rotation`.
+- It touches the four usual places:
+  - `types.ts`, with a doc comment
+  - `validate.ts`: clamp to −180–180 and round to 0.5°
+  - `db.ts` `formJson`: stored only when set
+  - the inspector
+
+**Cells.** The block covers a cell when the cell's centre is inside the turned outline (for walkways and
+connectors: any part, like curved edges today).
+- One helper, `blockCellBounds(b)`, gives the box of cells the turned outline can touch.
+- Every `x … x + w` loop above switches to it plus `blockCellTest`. This is most of the work and must
+  be done everywhere, or routes and walls will disagree with what the scene shows.
+- A check script compares every demo map's routes before and after (all blocks unrotated): they must
+  match exactly.
+
+**Scene.**
+- Block meshes turn around their centre (`mesh.rotation.y`).
+- Labels stay upright.
+- Room walls follow the turned outline, and the door gap turns with it.
+
+**Editor.**
+- The Base section gets a Rotation field (degrees), the Snap switch and Turn 90°.
+- The gizmo gets a rotate mode (`E`): around the vertical axis only, snapping to 15° when Snap is on.
+- Several selected blocks turn together around the selection's centre. Each block's position and its
+  own rotation change, in one undo step.
+
+**Routes.** Nothing new in the route finder: it already works on cells. A turned walkway is a staircase
+of cells along its edge, which is fine for walking.
+
+## 2 · Rotation for buildings
+
+**Model.** `Building.rotation?: number`, in degrees, the same as blocks.
+- The old `turn` (0–3) is read as `turn × 90`; absent = 0.
+- The building's position stays the top-left corner of its footprint before turning. It turns around
+  that point, as today.
+
+**Maths.** `toSite` / `fromSite` become a real rotation (cos and sin) instead of four quarter-turn cases.
+The route finder already joins grids only through doorways, with the cost being the site distance
+between their centres. That works at any angle, and so does the heuristic.
+
+**Doorways at an angle.** A turned building's cells no longer sit on site cells.
+- Pairing a doorway with its other side ("covering the same site cells") becomes "the other side
+  covers the site point under the doorway's centre".
+- "Add the other side" and the auto-link (part 5) round the outside door to the nearest site cells.
+- Floor walls still open where a doorway crosses the outline.
+
+**Scene and editor.**
+- Building groups use `rotation.y` from the angle.
+- The building inspector's 0° / 90° / 180° / 270° buttons become a Rotation field with Snap and Turn 90°.
+- The building gizmo gets the rotate mode too.
+
+## 3 · Drag blocks from the bottom bar
+
+- Pointer down on a bar button, then a move of more than a few pixels starts a drag. A short tap keeps
+  today's "choose this block to draw".
+- While dragging over the scene, a ghost of the block (default size for its type, as when drawing)
+  follows the cell under the pointer on the active floor, and turns red where it can't go.
+- Letting go places it there in one `store.update` (one Ctrl Z) and selects it. Letting go outside the
+  scene cancels.
+- Uses pointer events, so touch drag works on iPad. Point types (screen, marker) place a single cell.
+- Doorways placed this way auto-link like drawn ones (part 5).
+
+## 4 · Quick actions on a selected block
+
+A small floating bar above the selected block, in screen space, following it as the camera moves.
+- **Move**, **Scale** and **Rotate** switch the gizmo mode. With Rotate active, the bar also shows the
+  Snap switch.
+- **Duplicate** places a copy one cell to the side.
+- **Group** (several blocks) or **Ungroup** (a group).
+- For stairs, escalators and lifts, **Add on floor above** and **Add on floor below**, as in the
+  Inspector.
+- **Delete**.
+
+How it behaves:
+- Icons with short tooltips; big enough targets on touch screens.
+- It hides while the gizmo is dragging and in Play, and there's never one on the visitor page.
+- For several selected blocks: the same bar at the selection's centre (no Scale).
+- For a selected building or building floor, a small version: Move, Rotate, Add floor.
+- It doesn't replace the top toolbar or the shortcuts (`W`, `R`, new `E` for rotate).
+
+## 5 · Doorway inside a building makes the door outside
+
+Today's rule stays: a new doorway over a same-height floor of another container links to it right away.
+New, for a doorway drawn or dropped on a building floor:
+1. **Away from the edge:** it moves to the nearest point of the floor's outline, so it sits in the
+   building's wall. The toast says so, and one Ctrl Z undoes everything.
+2. **The door outside:** the matching doorway is made on the floor outside at the same spot, at the same
+   height (usually the site), and the two are linked. The floor wall opens there.
+3. **Nothing outside at that height** (an upper floor with no floor beside it): it stays unlinked. The
+   Inspector says "Not linked yet: draw the other end on the next building, then link them". This is how
+   a skybridge starts.
+
+All of it is one `store.update` with the drawing.
+
+## Build order
+
+Each step ships on its own and keeps every demo working.
+
+1. **Cell bounds refactor, no behaviour change.**
+   - `blockCellBounds` everywhere.
+   - The check script proves every demo route is unchanged.
+2. **Block rotation in the model and scene.**
+   - The field, `validate`, `db`, the inspector Rotation field with Snap and Turn 90°.
+   - Meshes, cells, walls.
+   - `turn` read as `rotation`.
+3. **Rotate gizmo mode** (`E`), with Snap, Shift, and group rotation around the centre.
+4. **Building rotation.**
+   - `toSite` / `fromSite` with real angles; doorway pairing by site point.
+   - The building inspector and gizmo.
+   - The check scripts (Riverside, Oasis) still pass at 0°, and pass again with a building turned 25°.
+5. **Quick actions bar** (blocks, groups, connectors, buildings).
+6. **Drag from the bottom bar** (mouse and touch).
+7. **Doorway inside a building**, as in part 5.
+8. **Wrap-up.**
+   - A demo map with a building turned at an angle and turned shops along a curved street, placed with
+     drag and drop.
+   - `result.md`.
+
+## Open questions
+
+None left. New ones go here as the build finds them.
