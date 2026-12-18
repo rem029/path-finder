@@ -1,3 +1,4 @@
+import { FT_PER_M, getSettings } from '../core/settings.ts';
 import { h, icon } from './dom.ts';
 
 /** A value-bound form control: `refresh()` pulls the latest value unless the user is editing it. */
@@ -36,30 +37,46 @@ export function numberField(
   label: string, get: () => number, set: (v: number) => void,
   opts: { min?: number; max?: number; step?: number; unit?: string } = {},
 ): Bound {
-  const { min = -Infinity, max = Infinity, step = 1 } = opts;
-  const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v / step) * step));
+  const feet = opts.unit === 'm' && getSettings().units === 'ft';
+  const round1 = (v: number) => Math.round(v * 10) / 10;
+  const rawMin = opts.min ?? -Infinity;
+  const rawMax = opts.max ?? Infinity;
+  const rawStep = opts.step ?? 1;
+  const min = feet && Number.isFinite(rawMin) ? round1(rawMin * FT_PER_M) : rawMin;
+  const max = feet && Number.isFinite(rawMax) ? round1(rawMax * FT_PER_M) : rawMax;
+  const step = feet ? Math.max(0.1, round1(rawStep * FT_PER_M)) : rawStep;
+  const unit = feet ? 'ft' : opts.unit;
+
+  const read = () => (feet ? round1(get() * FT_PER_M) : get());
+  const clamp = (v: number) => feet
+    ? Math.min(max, Math.max(min, round1(v)))
+    : Math.min(max, Math.max(min, Math.round(v / step) * step));
+  const write = (v: number) => {
+    const c = clamp(v);
+    set(feet ? Math.min(rawMax, Math.max(rawMin, Math.round((c / FT_PER_M) * 1000) / 1000)) : c);
+  };
   const input = h('input', { class: 'input input--num', type: 'number', step: String(step) }) as HTMLInputElement;
   if (Number.isFinite(min)) input.min = String(min);
   if (Number.isFinite(max)) input.max = String(max);
   const commit = () => {
     const v = Number(input.value);
-    if (Number.isFinite(v) && input.value !== '') set(clamp(v));
+    if (Number.isFinite(v) && input.value !== '') write(v);
   };
   input.addEventListener('input', commit);
-  input.addEventListener('blur', () => (input.value = fmt(get())));
+  input.addEventListener('blur', () => (input.value = fmt(read())));
   input.addEventListener('keydown', (e) => e.key === 'Enter' && input.blur());
 
   const lab = h('span', { class: 'field__label field__label--scrub', text: label, title: 'Drag to change' });
   lab.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     const startX = e.clientX;
-    const start = get();
+    const start = read();
     lab.setPointerCapture(e.pointerId);
     document.body.classList.add('is-scrubbing');
     const move = (ev: PointerEvent) => {
       const px = step < 1 ? 0.05 : 0.15;
-      set(clamp(start + (ev.clientX - startX) * px * (ev.shiftKey ? 4 : 1)));
-      input.value = fmt(get());
+      write(start + (ev.clientX - startX) * px * (ev.shiftKey ? 4 : 1));
+      input.value = fmt(read());
     };
     const up = () => {
       lab.removeEventListener('pointermove', move);
@@ -69,10 +86,10 @@ export function numberField(
     lab.addEventListener('pointerup', up, { once: true });
   });
 
-  const fmt = (v: number) => String(Math.round(v * 100) / 100);
+  const fmt = (v: number) => String(feet ? round1(v) : Math.round(v * 100) / 100);
   const refresh = () => {
-    if (document.activeElement !== input) input.value = fmt(get());
-    const v = get();
+    const v = read();
+    if (document.activeElement !== input) input.value = fmt(v);
     up.disabled = v >= max;
     down.disabled = v <= min;
   };
@@ -82,7 +99,7 @@ export function numberField(
     const b = h('button', { class: 'num-step', type: 'button', tabindex: '-1', 'aria-label': `${label} ${dir > 0 ? 'up' : 'down'}`, title: dir > 0 ? 'Increase' : 'Decrease' },
       icon(dir > 0 ? 'up' : 'down')) as HTMLButtonElement;
     let timer = 0;
-    const bump = (shift: boolean) => { set(clamp(get() + dir * step * (shift ? 10 : 1))); input.value = fmt(get()); refresh(); };
+    const bump = (shift: boolean) => { write(read() + dir * step * (shift ? 10 : 1)); input.value = fmt(read()); refresh(); };
     const stop = () => { clearTimeout(timer); timer = 0; };
     b.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
@@ -99,13 +116,13 @@ export function numberField(
     // Arrow keys already step a number input; Shift steps by ten.
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.shiftKey) {
       e.preventDefault();
-      set(clamp(get() + (e.key === 'ArrowUp' ? 10 : -10) * step));
-      input.value = fmt(get());
+      write(read() + (e.key === 'ArrowUp' ? 10 : -10) * step);
+      input.value = fmt(read());
     }
   });
   refresh();
   const num = h('div', { class: 'num' }, input, h('div', { class: 'num__steps' }, up, down));
-  const control = opts.unit ? h('div', { class: 'input-unit' }, num, h('span', { text: opts.unit })) : num;
+  const control = unit ? h('div', { class: 'input-unit' }, num, h('span', { text: unit })) : num;
   return { el: row(lab, control), refresh };
 }
 

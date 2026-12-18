@@ -1,5 +1,6 @@
 import './style.css';
 import { api } from './core/api.ts';
+import { getSettings, onSettings } from './core/settings.ts';
 import { store } from './core/store.ts';
 import { Viewport } from './scene/viewport.ts';
 import { Hierarchy } from './ui/hierarchy.ts';
@@ -11,10 +12,12 @@ import { FloorToggle } from './ui/floorToggle.ts';
 import { bindShortcuts } from './ui/shortcuts.ts';
 import { Toolbar } from './ui/toolbar.ts';
 import { TidyBadge } from './ui/tidyBadge.ts';
+import { ProblemsBadge } from './ui/problemsBadge.ts';
 import { QuickBar } from './ui/quickBar.ts';
 import type { VisitorCamera } from './core/types.ts';
 import { applyTheme, themeOf } from './core/theme.ts';
 import { closeOverlays, layoutMode, restorePanels } from './ui/layout.ts';
+import { applyEditorLook } from './ui/settingsPanel.ts';
 
 const $ = (id: string) => document.getElementById(id)!;
 const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
@@ -23,9 +26,25 @@ const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
 const publishId = location.pathname.match(/^\/v\/([A-Za-z0-9-]+)(?:\/[^/]+)?\/?$/)?.[1] ?? null;
 store.readOnly = !!publishId;
 document.body.classList.toggle('is-visitor', store.readOnly);
-if (!store.readOnly) restorePanels();
+if (!store.readOnly) {
+  restorePanels();
+  const initSettings = getSettings();
+  applyEditorLook(initSettings.look);
+  document.body.classList.toggle('hide-hints', !initSettings.hints);
+}
 
 const viewport = new Viewport($('viewport'));
+if (!store.readOnly) {
+  let lastLook = getSettings().look;
+  onSettings((s) => {
+    if (s.look !== lastLook) {
+      lastLook = s.look;
+      applyEditorLook(s.look);
+      viewport.cube.retheme();
+    }
+    document.body.classList.toggle('hide-hints', !s.hints);
+  });
+}
 // Visitors get a bottom "Where to?" sheet over the scene; editors use the right panel.
 const where = h('section', { class: 'where', id: 'where', 'aria-label': 'Find your way' });
 if (store.readOnly) {
@@ -53,9 +72,11 @@ if (store.readOnly) {
 }
 viewport.tools.onPlayPick = (id) => play.pick(id);
 const inspector = store.readOnly ? null : new Inspector($('inspector'));
+let problemsBadge: ProblemsBadge | null = null;
 if (!store.readOnly) {
   new Hierarchy($('hierarchy'));
-  $('viewport-stack').prepend(new TidyBadge(viewport.mapView).el);
+  problemsBadge = new ProblemsBadge();
+  $('viewport-stack').prepend(h('div', { class: 'badge-row' }, problemsBadge.el, new TidyBadge(viewport.mapView).el));
   $('viewport').append(new QuickBar(viewport).el);
 } else {
   const coarse = window.matchMedia('(pointer: coarse)').matches;
@@ -90,7 +111,7 @@ store.on('mode', (mode) => {
   if (!store.readOnly && mode === 'play' && layoutMode() === 'compact') document.body.classList.remove('hide-right');
 });
 
-const toolbar = new Toolbar($('topbar'), viewport, loadMap);
+const toolbar = new Toolbar($('topbar'), viewport, loadMap, problemsBadge ? () => problemsBadge.open() : undefined);
 bindShortcuts(viewport, toolbar);
 
 async function loadMap(id: string) {

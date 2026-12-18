@@ -5,12 +5,12 @@
  * side touching the most walkway. Both the scene (which draws the walls) and the pathfinder (which
  * only enters a walled room through its door) share `roomDoor` so the route always lands at the door.
  */
-import type { Block, Floor } from './types.ts';
-import { isConnector } from './types.ts';
+import type { Block, BlockDoor, DoorSide, Floor } from './types.ts';
+import { DOOR_SIDES, isConnector } from './types.ts';
 import { blockCellBounds, blockCellTest, blockOutline, blockRotation, isPlainBox, type Pt, trimsTo } from './blockShape.ts';
 import { floorContains, shapeOutline } from './shape.ts';
 
-export type DoorSide = 'top' | 'right' | 'bottom' | 'left';
+export type { DoorSide };
 
 export interface RoomDoor {
   side: DoorSide;
@@ -108,10 +108,24 @@ function shapedOutsideCells(room: Block, floor: Floor, walkable: Uint8Array): Re
   return bySide;
 }
 
-/** Picks the 2 adjacent cells nearest the middle of `side` (or 1 if no adjacent pair exists). */
-function pickDoorCells(room: Block, side: DoorSide, cells: { x: number; y: number }[]): { x: number; y: number }[] {
+/** Maps a room-frame door (`side`, `at`) into floor-grid side and direction by the room's rotation rounded to 90°. */
+function mapRoomDoor(door: BlockDoor, deg: number): { side: DoorSide; at: number } {
+  // Positive `deg` turns clockwise on the plan (x right, y down): top → right → bottom → left.
+  const q = ((Math.round(deg / 90) % 4) + 4) % 4;
+  const side = DOOR_SIDES[(DOOR_SIDES.indexOf(door.side) + q) % 4];
+  const clamped = Math.max(0, Math.min(1, door.at));
+  // Flip `at` when the rotation reverses the side's left→right / top→bottom sweep on the floor grid.
+  const flip =
+    q === 2 ||
+    (q === 1 && (door.side === 'right' || door.side === 'left')) ||
+    (q === 3 && (door.side === 'top' || door.side === 'bottom'));
+  return { side, at: flip ? 1 - clamped : clamped };
+}
+
+/** Picks the 2 adjacent cells nearest `target` along `side` (defaulting to the room's middle; 1 cell if no adjacent pair exists). */
+function pickDoorCells(room: Block, side: DoorSide, cells: { x: number; y: number }[], target?: number): { x: number; y: number }[] {
   const horiz = side === 'top' || side === 'bottom';
-  const mid = horiz ? room.x + room.w / 2 : room.y + room.h / 2;
+  const aim = target ?? (horiz ? room.x + room.w / 2 : room.y + room.h / 2);
   const sorted = [...cells].sort((a, b) => (horiz ? a.x - b.x || a.y - b.y : a.y - b.y || a.x - b.x));
 
   let bestPair: [{ x: number; y: number }, { x: number; y: number }] | null = null;
@@ -122,7 +136,7 @@ function pickDoorCells(room: Block, side: DoorSide, cells: { x: number; y: numbe
       const adjacent = horiz ? a.y === b.y && b.x === a.x + 1 : a.x === b.x && b.y === a.y + 1;
       if (!adjacent) continue;
       const pairMid = horiz ? a.x + 1 : a.y + 1;
-      const d = Math.abs(pairMid - mid);
+      const d = Math.abs(pairMid - aim);
       if (d < bestPairDist - 1e-9) {
         bestPairDist = d;
         bestPair = [a, b];
@@ -134,7 +148,7 @@ function pickDoorCells(room: Block, side: DoorSide, cells: { x: number; y: numbe
   let best = sorted[0];
   let bestDist = Infinity;
   for (const c of sorted) {
-    const d = Math.abs((horiz ? c.x + 0.5 : c.y + 0.5) - mid);
+    const d = Math.abs((horiz ? c.x + 0.5 : c.y + 0.5) - aim);
     if (d < bestDist - 1e-9) {
       bestDist = d;
       best = c;
@@ -144,14 +158,31 @@ function pickDoorCells(room: Block, side: DoorSide, cells: { x: number; y: numbe
 }
 
 /**
- * Finds the door for a walled room: the side with the most adjacent walkable cells (ties: bottom,
- * right, top, left), and the 2 adjacent outside cells nearest the middle of that side (1 if only
- * one exists). Null when no side touches a walkway. Deterministic.
+ * Finds the door for a walled room. When `room.door` is set, maps its room-frame side/position onto
+ * the floor grid and picks 2 adjacent outside cells there (even if not walkable), falling back to
+ * automatic if that side has no outside cells on the floor. Otherwise picks the side with the most
+ * adjacent walkable cells (ties: bottom, right, top, left), and the 2 adjacent outside cells nearest
+ * the middle of that side (1 if only one exists). Null when no side touches a walkway. Deterministic.
  * Pass `walkable` (gridW × gridH) to evaluate against a prebuilt walkable mask instead of `blocksOnFloor`.
  */
 export function roomDoor(room: Block, blocksOnFloor: Block[], floor: Floor, walkable?: Uint8Array): RoomDoor | null {
+  const plain = isPlainBox(room, floor);
+  if (room.door) {
+    const { side, at } = mapRoomDoor(room.door, blockRotation(room));
+    const all = new Uint8Array(floor.gridW * floor.gridH).fill(1);
+    const allBySide = plain ? rectOutsideCells(room, floor, all) : shapedOutsideCells(room, floor, all);
+    const candidates = allBySide[side];
+    if (candidates.length) {
+      const horiz = side === 'top' || side === 'bottom';
+      const sorted = [...candidates].sort((a, b) => (horiz ? a.x - b.x || a.y - b.y : a.y - b.y || a.x - b.x));
+      const lo = horiz ? sorted[0].x : sorted[0].y;
+      const hi = (horiz ? sorted[sorted.length - 1].x : sorted[sorted.length - 1].y) + 1;
+      return { side, cells: pickDoorCells(room, side, sorted, lo + at * (hi - lo)) };
+    }
+  }
+
   const mask = walkable ?? walkableMask(floor, blocksOnFloor);
-  const bySide = isPlainBox(room, floor)
+  const bySide = plain
     ? rectOutsideCells(room, floor, mask)
     : shapedOutsideCells(room, floor, mask);
 

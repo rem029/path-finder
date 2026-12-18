@@ -1,12 +1,14 @@
 import * as THREE from 'three';
+import { BLOCK_SHAPES } from '../core/blockShape.ts';
 import { buildingOf } from '../core/buildings.ts';
-import { store, type Tool } from '../core/store.ts';
+import { PLACE_SCALES, store, type Tool } from '../core/store.ts';
 import { isConnector, isPoint } from '../core/types.ts';
 import type { Viewport } from '../scene/viewport.ts';
 import { h, icon, toast } from './dom.ts';
 
 const GAP = 12;
 const MARGIN = 8;
+const SHAPE_ICON = { rect: 'shapeRect', oval: 'shapeOval', triangle: 'shapeTriangle', hexagon: 'shapeHexagon' } as const;
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(v, hi));
 
@@ -32,6 +34,9 @@ export class QuickBar {
     for (const ev of ['selection', 'tool', 'mode', 'map', 'view'] as const) {
       store.on(ev, () => this.rebuild());
     }
+    this.viewport.tools.onPlaceState(() => {
+      if (store.tool === 'place') this.rebuild();
+    });
     this.rebuild();
   }
 
@@ -47,8 +52,7 @@ export class QuickBar {
   }
 
   private rebuild() {
-    const sel = store.selection;
-    if (store.readOnly || store.mode !== 'edit' || store.tool === 'draw' || !store.map || !sel) {
+    if (store.readOnly || store.mode !== 'edit' || store.tool === 'draw' || !store.map) {
       this.deactivate();
       return;
     }
@@ -57,15 +61,73 @@ export class QuickBar {
       ic: Parameters<typeof icon>[0],
       label: string,
       onclick: () => void,
-      opts: { active?: boolean; pressed?: boolean; danger?: boolean } = {},
+      opts: { active?: boolean; pressed?: boolean; danger?: boolean; disabled?: boolean; title?: string } = {},
     ) => h('button', {
       class: `quick-bar__btn${opts.active ? ' is-active' : ''}${opts.danger ? ' quick-bar__btn--danger' : ''}`,
       type: 'button',
-      title: label,
+      title: opts.title ?? label,
       'aria-label': label,
+      disabled: opts.disabled,
       ...(opts.pressed !== undefined ? { 'aria-pressed': opts.pressed ? 'true' : 'false' } : {}),
       onclick,
     }, icon(ic));
+
+    const groups: HTMLElement[][] = [];
+
+    if (store.tool === 'place') {
+      this.el.setAttribute('aria-label', 'Place block');
+      this.el.classList.add('quick-bar--place');
+
+      if (this.viewport.tools.isTouchMode) {
+        const ok = !!this.viewport.tools.currentTouchGhost?.fit.ok;
+        groups.push([h('button', {
+          class: `quick-bar__btn quick-bar__btn--place${ok ? '' : ' is-disabled'}`,
+          type: 'button',
+          title: 'Place',
+          'aria-label': 'Place',
+          'aria-disabled': String(!ok),
+          onclick: () => this.viewport.tools.placeTouchGhost(),
+        }, icon('check'), h('span', { text: 'Place' }))]);
+      }
+
+      const canTransform = !isPoint(store.drawType) && store.drawType !== 'doorway';
+      if (canTransform) {
+        const curShapeIdx = Math.max(0, BLOCK_SHAPES.findIndex((s) => s.value === store.drawShape));
+        const curShape = BLOCK_SHAPES[curShapeIdx];
+        groups.push([
+          btn('rotate', 'Turn', () => store.turnPlace(), { title: 'Turn (R)' }),
+          btn('minus', 'Smaller', () => store.scalePlace(-1), {
+            title: 'Smaller (-)',
+            disabled: store.placeScale <= PLACE_SCALES[0],
+          }),
+          btn('plus', 'Bigger', () => store.scalePlace(1), {
+            title: 'Bigger (=)',
+            disabled: store.placeScale >= PLACE_SCALES[PLACE_SCALES.length - 1],
+          }),
+          btn(SHAPE_ICON[curShape.value], `Shape: ${curShape.label}`, () => {
+            const next = BLOCK_SHAPES[(curShapeIdx + 1) % BLOCK_SHAPES.length];
+            store.setDrawShape(next.value);
+            toast(`Shape: ${next.label}`);
+          }),
+        ]);
+      }
+
+      groups.push([
+        btn('x', 'Stop placing', () => store.setTool('move'), { title: 'Stop placing (Esc)' }),
+      ]);
+
+      this.mountGroups(groups);
+      return;
+    }
+
+    const sel = store.selection;
+    if (!sel) {
+      this.deactivate();
+      return;
+    }
+
+    this.el.setAttribute('aria-label', 'Selection actions');
+    this.el.classList.remove('quick-bar--place');
 
     const toolBtn = (tool: Tool, ic: Parameters<typeof icon>[0], label: string) =>
       btn(ic, label, () => store.setTool(tool), { active: store.tool === tool, pressed: store.tool === tool });
@@ -74,8 +136,6 @@ export class QuickBar {
       active: store.rotateSnap,
       pressed: store.rotateSnap,
     });
-
-    const groups: HTMLElement[][] = [];
 
     if (sel.kind === 'block' || sel.kind === 'blocks' || sel.kind === 'group') {
       const ids = store.selectedIds();
@@ -156,6 +216,10 @@ export class QuickBar {
       return;
     }
 
+    this.mountGroups(groups);
+  }
+
+  private mountGroups(groups: HTMLElement[][]) {
     const children: HTMLElement[] = [];
     groups.forEach((g, i) => {
       if (i > 0) children.push(h('span', { class: 'quick-bar__sep', 'aria-hidden': 'true' }));
@@ -220,6 +284,27 @@ export class QuickBar {
     const w = host?.clientWidth ?? 0;
     const h = host?.clientHeight ?? 0;
     if (!host || !w || !h) { this.el.hidden = true; return; }
+
+    if (store.tool === 'place') {
+      if (this.el.hidden) this.el.hidden = false;
+      const barW = this.el.offsetWidth;
+      const barH = this.el.offsetHeight;
+      if (!barW || !barH) return;
+      const hr = host.getBoundingClientRect();
+      const stack = host.querySelector<HTMLElement>('.viewport__stack');
+      const palette = host.querySelector<HTMLElement>('.palette');
+      const sr = stack?.getBoundingClientRect();
+      const pr = palette?.getBoundingClientRect();
+      const topEdge = sr && sr.height > 0 ? sr.top : pr && pr.height > 0 ? pr.top : hr.bottom;
+      const x = Math.round(clamp((w - barW) / 2, MARGIN, Math.max(MARGIN, w - barW - MARGIN)));
+      const y = Math.round(clamp(topEdge - hr.top - GAP - barH, MARGIN, Math.max(MARGIN, h - barH - MARGIN)));
+      const tf = `translate(${x}px, ${y}px)`;
+      if (tf !== this.lastTransform) {
+        this.lastTransform = tf;
+        this.el.style.transform = tf;
+      }
+      return;
+    }
 
     const box = this.selectionBox();
     if (!box) { this.el.hidden = true; return; }

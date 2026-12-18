@@ -57,6 +57,12 @@ export function buildingOf(map: MapData, floor: Floor): Building | undefined {
   return map.buildings.find((b) => b.id === floor.buildingId);
 }
 
+/** Floor display name: `"<building> · <floor>"` inside a building, or the floor's own name on the site. */
+export function floorTitle(map: MapData, floor: Floor): string {
+  const b = buildingOf(map, floor);
+  return b ? `${b.name} · ${floor.name}` : floor.name;
+}
+
 /**
  * Floors belonging to one container, sorted bottom → top by level.
  * `buildingId = null` returns site floors (buildingId absent, null, or unknown).

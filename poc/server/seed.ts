@@ -10,6 +10,7 @@ import { demoSouq } from './souqSeed.ts';
 import { demoBuildHelpers } from './buildHelpersSeed.ts';
 import { demoRiversideCampus } from './riversideSeed.ts';
 import { demoCrescentLane } from './crescentSeed.ts';
+import { demoBuilderYard } from './builderSeed.ts';
 import { applyMedia } from './media.ts';
 import { blockCellTest } from '../src/core/blockShape.ts';
 
@@ -37,9 +38,9 @@ function categories(list: { name: string; color: string }[]) {
   return { cats, cat };
 }
 
-/** Every demo: an office, a mall, a theme park, the oasis, the food hall, the souq, the build helpers arcade, Riverside Campus and Crescent Lane. */
-export const demoMaps = () => [demoOffice(), demoMall(), demoThemePark(), demoOasis(), demoFoodHall(), demoSouq(), demoBuildHelpers(), demoRiversideCampus(), demoCrescentLane()].map(applyMedia);
-export { demoSouq, demoBuildHelpers, demoRiversideCampus, demoCrescentLane };
+/** Every demo: an office, a mall, a theme park, the oasis, the food hall, the souq, the build helpers arcade, Riverside Campus, Crescent Lane and Builder Yard. */
+export const demoMaps = () => [demoOffice(), demoMall(), demoThemePark(), demoOasis(), demoFoodHall(), demoSouq(), demoBuildHelpers(), demoRiversideCampus(), demoCrescentLane(), demoBuilderYard()].map(applyMedia);
+export { demoSouq, demoBuildHelpers, demoRiversideCampus, demoCrescentLane, demoBuilderYard };
 
 /** A food hall whose areas are block groups (plan 01), with a screen on each floor. */
 export function demoFoodHall(): MapData {

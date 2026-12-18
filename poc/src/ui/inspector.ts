@@ -1,7 +1,8 @@
+import { FT_PER_M, getSettings, onSettings } from '../core/settings.ts';
 import { store } from '../core/store.ts';
 import { buildingOf, buildingRotation } from '../core/buildings.ts';
 import { entranceOutside } from '../core/pathfinder.ts';
-import type { Block, BlockGroup, BlockShape, BlockType, Direction } from '../core/types.ts';
+import type { Block, BlockGroup, BlockShape, BlockType, Direction, DoorSide } from '../core/types.ts';
 import { BLOCK_SHAPES, blockCellBounds, blockRotation, floorTrims, normalizeRotation, radiiOf, shapeOf } from '../core/blockShape.ts';
 import { CATEGORY_PRESETS, MAX_INFO_ROWS, TYPE_DEFAULTS, hasDetails, imageUrl, isConnector, isPlace, isPoint, isStartPoint, logoSrc, safeUrl, visitorRole, visitorUrl } from '../core/types.ts';
 import type { InfoRow, VisitorRole } from '../core/types.ts';
@@ -40,13 +41,14 @@ export class Inspector {
     store.on('clipboard', () => store.selectedBlock() && this.render());
     store.on('view', () => this.key() !== this.shapeKey && this.render());
     store.on('map', () => (this.key() === this.shapeKey ? this.bound.forEach((b) => b.refresh()) : this.render()));
+    onSettings(() => this.render());
   }
 
   /** Changes to this key need a full re-render; anything else only refreshes values. */
   private key() {
     const sel = store.selection;
     const b = store.selectedBlock();
-    const form = b ? `${b.shape ?? 'rect'}:${b.walls ? 1 : 0}` : '';
+    const form = b ? `${b.shape ?? 'rect'}:${b.walls ? 1 : 0}:${b.door ? b.door.side : ''}` : '';
     const bGroup = b ? store.groupPath(b.groupId).map((g) => `${g.id}:${g.name}`).join('/') : '';
     const buildings = store.buildings().map((x) => (sel?.kind === 'building' && sel.id === x.id ? x.id : `${x.id}:${x.name}`)).join(',');
     const floors = store.sortedFloors().map((f) => `${f.id}:${f.level}:${f.name}:${f.buildingId ?? ''}:${f.height !== undefined ? 1 : 0}:${f.shape?.kind ?? 'grid'}:${f.walls ? 1 : 0}`).join(',');
@@ -234,6 +236,20 @@ export class Inspector {
       actions);
   }
 
+  /** Custom or automatic door placement for a room with walls. */
+  private doorRow(b: Block) {
+    const sideLabel: Record<DoorSide, string> = { top: 'Top', right: 'Right', bottom: 'Bottom', left: 'Left' };
+    return h('div', { class: 'field' },
+      h('span', { class: 'field__label', text: 'Door' }),
+      h('div', { class: 'field__control btn-row' },
+        h('span', { class: 'field__text', text: b.door ? sideLabel[b.door.side] : 'Auto' }),
+        b.door ? h('button', {
+          class: 'btn btn--sm btn--ghost', type: 'button',
+          title: 'Put the door back on the busiest side',
+          onclick: () => store.patchBlock(b.id, { door: undefined }),
+        }, 'Auto') : null));
+  }
+
   /** Which group a block is in (full path, clicking any part selects that group), or a button to start one. */
   private groupRow(b: Block) {
     const path = store.groupPath(b.groupId);
@@ -326,7 +342,8 @@ export class Inspector {
         h('input', { type: 'checkbox', checked: !!b.walls, onchange: (e: Event) => store.patchBlock(id, { walls: (e.target as HTMLInputElement).checked }) }),
         h('span', { class: 'toggle__track' }),
         h('span', { text: 'Walls' })) : null,
-      b.type === 'room' ? h('p', { class: 'empty-note', text: 'Walls with a door on the busiest side.' }) : null,
+      b.type === 'room' && b.walls ? this.doorRow(b) : null,
+      b.type === 'room' ? h('p', { class: 'empty-note', text: b.walls ? 'Drag the door handle to move the door.' : 'Walls with a door on the busiest side.' }) : null,
     );
 
     const outline = isPoint(b.type) ? null : this.blockShapeSection(b);
@@ -968,6 +985,7 @@ export class Inspector {
     const f = get();
     const count = store.blocksOn(id).length;
     const defaultH = store.map!.settings.floorHeight;
+    const defaultHText = getSettings().units === 'ft' ? `${Math.round(defaultH * FT_PER_M * 10) / 10} ft` : `${defaultH} m`;
     const buildings = store.buildings();
     return h('div', { class: 'panel__body' },
       h('div', { class: 'insp-header' }, icon('layers', 'icon icon--lg'),
@@ -992,8 +1010,8 @@ export class Inspector {
               h('button', {
                 class: 'btn btn--sm btn--ghost', type: 'button',
                 onclick: () => store.patchFloor(id, { height: undefined }),
-              }, `Use map default (${defaultH} m)`)))
-          : h('p', { class: 'empty-note', text: `Using map default (${defaultH} m).` }),
+              }, `Use map default (${defaultHText})`)))
+          : h('p', { class: 'empty-note', text: `Using map default (${defaultHText}).` }),
         this.bind(pairField('Grid size',
           numberField('W', () => get().gridW, (v) => store.patchFloor(id, { gridW: v }, `fw:${id}`), { min: 4, max: 500 }),
           numberField('H', () => get().gridH, (v) => store.patchFloor(id, { gridH: v }, `fh:${id}`), { min: 4, max: 500 }))),

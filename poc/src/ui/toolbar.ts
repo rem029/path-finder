@@ -1,4 +1,5 @@
 import { api } from '../core/api.ts';
+import { findProblems } from '../core/checks.ts';
 import { store, type Tool } from '../core/store.ts';
 import type { MapSummary, PublishInfo, VisitorCamera, VisitorSettings } from '../core/types.ts';
 import { visitorUrl } from '../core/types.ts';
@@ -7,6 +8,7 @@ import type { Viewport } from '../scene/viewport.ts';
 import { h, icon } from './dom.ts';
 import { confirmButton } from './inspector.ts';
 import { panelToggle } from './layout.ts';
+import { SettingsPanel } from './settingsPanel.ts';
 
 /** Top bar: map picker, transform tools, Play, camera views, undo/redo and save status. */
 /** "3 min ago" from an SQLite UTC timestamp. */
@@ -22,6 +24,7 @@ export class Toolbar {
   private el: HTMLElement;
   private vp: Viewport;
   private loadMap: (id: string) => Promise<void>;
+  private onShowProblems?: () => void;
   private maps: MapSummary[] = [];
   private toolBtns = new Map<Tool, HTMLButtonElement>();
   private snapBtn!: HTMLButtonElement;
@@ -34,15 +37,17 @@ export class Toolbar {
   private viewMenu!: HTMLElement;
   private publishMenu!: HTMLElement;
   private publishBtn!: HTMLButtonElement;
+  private settingsPanel?: SettingsPanel;
   private publishInfo: PublishInfo | null = null;
   private publishError = '';
   /** Visitor view settings changed since the last publish (the server only sees it after the autosave). */
   private viewsChanged = false;
 
-  constructor(el: HTMLElement, vp: Viewport, loadMap: (id: string) => Promise<void>) {
+  constructor(el: HTMLElement, vp: Viewport, loadMap: (id: string) => Promise<void>, onShowProblems?: () => void) {
     this.el = el;
     this.vp = vp;
     this.loadMap = loadMap;
+    this.onShowProblems = onShowProblems;
     if (store.readOnly) {
       this.buildVisitor();
       return;
@@ -107,6 +112,8 @@ export class Toolbar {
       onclick: () => this.togglePublishMenu(),
     }, icon('globe'), h('span', { class: 'hide-sm', text: 'Publish' })) as HTMLButtonElement;
 
+    this.settingsPanel = new SettingsPanel(this.vp);
+
     this.el.replaceChildren(
       h('div', { class: 'topbar__left' },
         panelToggle('left', 'Hierarchy'),
@@ -123,6 +130,7 @@ export class Toolbar {
       h('div', { class: 'topbar__right' },
         h('div', { class: 'menu-anchor views-anchor' }, viewBtn, this.viewMenu),
         h('div', { class: 'menu-anchor' }, this.publishBtn, this.publishMenu),
+        this.settingsPanel.el,
         h('div', { class: 'btn-pair' }, this.undoBtn, this.redoBtn),
         this.status,
         panelToggle('right', 'Inspector')),
@@ -202,6 +210,19 @@ export class Toolbar {
     }
   }
 
+  private problemsCallout(count: number) {
+    if (!count) return null;
+    const text = `${count} ${count === 1 ? 'problem' : 'problems'}: visitors can't reach some places.`;
+    return h('div', { class: 'callout callout--warn' },
+      icon('alert'),
+      h('p', { text }),
+      this.onShowProblems ? h('button', {
+        class: 'btn btn--sm btn--ghost', type: 'button', text: 'Show',
+        onclick: () => { this.publishMenu.hidden = true; this.onShowProblems?.(); },
+      }) : null,
+    );
+  }
+
   private renderPublishMenu() {
     const map = store.map;
     const info = this.publishInfo;
@@ -209,13 +230,15 @@ export class Toolbar {
       this.publishMenu.replaceChildren(h('p', { class: 'menu__empty', text: 'Could not check the publish status.' }));
       return;
     }
+    const problemCount = findProblems(map).length;
     if (!info.publishId) {
       this.publishMenu.replaceChildren(
         h('div', { class: 'publish' },
           h('h3', { class: 'publish__title', text: 'Publish for visitors' }),
           h('p', { class: 'publish__text', text: 'Creates a link to a read-only copy of this map. Visitors pick where they are and where they want to go; they cannot edit anything.' }),
           this.visitorViews(),
-          h('button', { class: 'btn btn--primary', onclick: () => this.runPublish(() => api.publish(map.id)) }, icon('globe'), 'Publish map')),
+          this.problemsCallout(problemCount),
+          h('button', { class: 'btn btn--primary', onclick: () => this.runPublish(() => api.publish(map.id)) }, icon('globe'), problemCount ? 'Publish anyway' : 'Publish map')),
       );
       return;
     }
@@ -259,8 +282,9 @@ export class Toolbar {
           : h('p', { class: 'publish__text', text: 'Visitors see this map as it was when you published it. Keep editing freely, then update the link.' }),
         this.visitorViews(),
         this.screenLinks(info.publishId),
+        this.problemsCallout(problemCount),
         h('div', { class: 'publish__actions' },
-          h('button', { class: `btn ${stale ? 'btn--primary' : ''}`, onclick: () => this.runPublish(() => api.publish(map.id)) }, icon('cloud'), 'Update visitor link'),
+          h('button', { class: `btn ${stale ? 'btn--primary' : ''}`, onclick: () => this.runPublish(() => api.publish(map.id)) }, icon('cloud'), problemCount ? 'Update anyway' : 'Update visitor link'),
           confirmButton('Unpublish', 'The visitor link will stop working.', () => this.runPublish(() => api.unpublish(map.id))))),
     );
   }

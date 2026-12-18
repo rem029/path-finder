@@ -314,26 +314,13 @@ export function withEntrances(map: MapData, blocks: Block[]): Block[] {
   return phantoms.length ? [...out, ...phantoms] : out;
 }
 
-/** A* over every floor's grid, with links through stairs, escalators, elevators and doorways. */
-export function findRoute(map: MapData, fromId: string, toId: string, opts: RouteOptions): RouteResult {
-  const blocks = withEntrances(map, map.blocks);
-  const from = blocks.find((b) => b.id === fromId);
-  const to = blocks.find((b) => b.id === toId);
-  const fail = (reason: string): RouteResult => ({
-    found: false, reason, fromId, toId, points: [], steps: [], distance: 0, floorChanges: 0,
-  });
-  if (!from || !to) return fail('Pick a start and a destination.');
-  if (fromId === toId) return fail('Start and destination are the same place.');
-
-  const { grids, total } = buildGrids(map, blocks);
-  const gFrom = grids.get(from.floorId)!;
-  const gTo = grids.get(to.floorId)!;
-  const starts = accessCells(from, gFrom, blocks.filter((b) => b.floorId === from.floorId));
-  const goals = new Set(accessCells(to, gTo, blocks.filter((b) => b.floorId === to.floorId)));
-  if (!starts.length) return fail(`“${from.label || 'Start'}” does not touch a walkway.`);
-  if (!goals.size) return fail(`“${to.label || 'Destination'}” does not touch a walkway.`);
-
-  // Vertical links between floors of each link group.
+/** Builds vertical/cross-floor links between open connectors in each link group. */
+function buildLinks(
+  map: MapData,
+  blocks: Block[],
+  grids: Map<string, FloorGrid>,
+  opts: RouteOptions,
+): Map<number, VerticalLink[]> {
   const links = new Map<number, VerticalLink[]>();
   const addLink = (idx: number, link: VerticalLink) =>
     (links.get(idx) ?? links.set(idx, []).get(idx)!).push(link);
@@ -399,6 +386,30 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
       if (dir !== 'up') addLink(blocks.indexOf(hi), { target: lo, targetGrid: gLo, up: false, cost });
     }
   }
+  return links;
+}
+
+/** A* over every floor's grid, with links through stairs, escalators, elevators and doorways. */
+export function findRoute(map: MapData, fromId: string, toId: string, opts: RouteOptions): RouteResult {
+  const blocks = withEntrances(map, map.blocks);
+  const from = blocks.find((b) => b.id === fromId);
+  const to = blocks.find((b) => b.id === toId);
+  const fail = (reason: string): RouteResult => ({
+    found: false, reason, fromId, toId, points: [], steps: [], distance: 0, floorChanges: 0,
+  });
+  if (!from || !to) return fail('Pick a start and a destination.');
+  if (fromId === toId) return fail('Start and destination are the same place.');
+
+  const { grids, total } = buildGrids(map, blocks);
+  const gFrom = grids.get(from.floorId)!;
+  const gTo = grids.get(to.floorId)!;
+  const starts = accessCells(from, gFrom, blocks.filter((b) => b.floorId === from.floorId));
+  const goals = new Set(accessCells(to, gTo, blocks.filter((b) => b.floorId === to.floorId)));
+  if (!starts.length) return fail(`“${from.label || 'Start'}” does not touch a walkway.`);
+  if (!goals.size) return fail(`“${to.label || 'Destination'}” does not touch a walkway.`);
+
+  // Vertical links between floors of each link group.
+  const links = buildLinks(map, blocks, grids, opts);
 
   // Node id → floor grid lookup.
   const gridList = [...grids.values()].sort((a, b) => a.offset - b.offset);
@@ -679,4 +690,157 @@ export function unreachablePlaces(map: MapData, floorId: string): Block[] {
   for (const s of sources) for (const c of local(accessCells(s, g, onFloor))) reached.add(area[c]);
   if (!reached.size && sizes.length) reached.add(sizes.indexOf(Math.max(...sizes)));
   return onFloor.filter((b) => visitorRole(b) === 'place' && !local(accessCells(b, g, onFloor)).some((c) => reached.has(area[c])));
+}
+
+export interface Reachability {
+  /** Ids of places (`visitorRole === 'place'`) reached across the whole map. */
+  reachedPlaces: Set<string>;
+  /** Ids of floors where at least one walkable cell was reached. */
+  reachedFloors: Set<string>;
+  /** Ids of floors with at least one open link to another floor (including building entrances). */
+  linkedFloors: Set<string>;
+}
+
+/** Walkable global cell indices covered by a connector block. */
+function connectorCells(b: Block, g: FloorGrid): number[] {
+  const { gridW, gridH } = g.floor;
+  const covers = blockCellTest(b, g.floor);
+  const { x0, y0, x1, y1 } = blockCellBounds(b);
+  const out: number[] = [];
+  for (let y = Math.max(0, y0); y < Math.min(gridH, y1); y++) {
+    for (let x = Math.max(0, x0); x < Math.min(gridW, x1); x++) {
+      const i = y * gridW + x;
+      if (covers(x, y) && g.walkable[i]) out.push(g.offset + i);
+    }
+  }
+  return out;
+}
+
+/**
+ * Flood-fills across every floor using the route finder's grids, 8-way moves (no corner cutting)
+ * and open floor links (treated as two-way). Starts from every screen's access cells, or from the
+ * largest connected walkable area across all floors when the map has no screens.
+ */
+export function reachability(map: MapData): Reachability {
+  const blocks = withEntrances(map, map.blocks);
+  const { grids, total } = buildGrids(map, blocks);
+  const links = buildLinks(map, blocks, grids, { avoidStairs: false });
+
+  const twoWay = new Map<number, Set<number>>();
+  const addEdge = (a: number, b: number) => (twoWay.get(a) ?? twoWay.set(a, new Set()).get(a)!).add(b);
+  const linkedFloors = new Set<string>();
+  for (const [srcIdx, list] of links) {
+    const srcFloor = blocks[srcIdx].floorId;
+    for (const link of list) {
+      const tgtIdx = blocks.indexOf(link.target);
+      if (tgtIdx < 0) continue;
+      addEdge(srcIdx, tgtIdx);
+      addEdge(tgtIdx, srcIdx);
+      linkedFloors.add(srcFloor);
+      linkedFloors.add(link.target.floorId);
+    }
+  }
+
+  const onFloor = new Map<string, Block[]>();
+  for (const b of blocks) (onFloor.get(b.floorId) ?? onFloor.set(b.floorId, []).get(b.floorId)!).push(b);
+
+  const gridList = [...grids.values()].sort((a, b) => a.offset - b.offset);
+  const gridOf = (n: number) => {
+    for (let i = gridList.length - 1; i >= 0; i--) if (n >= gridList[i].offset) return gridList[i];
+    return gridList[0];
+  };
+
+  const area = new Int32Array(total).fill(-1);
+  const flood = (seeds: number[], id: number): number => {
+    const stack: number[] = [];
+    for (const s of seeds) {
+      if (area[s] < 0) { area[s] = id; stack.push(s); }
+    }
+    const followed = new Set<number>();
+    let count = 0;
+    while (stack.length) {
+      const cur = stack.pop()!;
+      count++;
+      const g = gridOf(cur);
+      const { gridW, gridH } = g.floor;
+      const local = cur - g.offset;
+      const cx = local % gridW, cy = Math.floor(local / gridW);
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= gridW || ny >= gridH) continue;
+          const ni = ny * gridW + nx;
+          if (!g.walkable[ni]) continue;
+          if (dx && dy && (!g.walkable[cy * gridW + nx] || !g.walkable[ny * gridW + cx])) continue;
+          const n = g.offset + ni;
+          if (area[n] < 0) { area[n] = id; stack.push(n); }
+        }
+      }
+      const ci = g.connector[local];
+      if (ci && !followed.has(ci - 1)) {
+        followed.add(ci - 1);
+        for (const tgtIdx of twoWay.get(ci - 1) ?? []) {
+          const t = blocks[tgtIdx];
+          const tg = grids.get(t.floorId);
+          if (!tg) continue;
+          for (const n of connectorCells(t, tg)) {
+            if (area[n] < 0) { area[n] = id; stack.push(n); }
+          }
+        }
+      }
+    }
+    return count;
+  };
+
+  const screens = blocks.filter((b) => b.type === 'kiosk');
+  let reachedArea = -1;
+  if (screens.length) {
+    const seeds: number[] = [];
+    for (const s of screens) {
+      const g = grids.get(s.floorId);
+      if (g) seeds.push(...accessCells(s, g, onFloor.get(s.floorId) ?? []));
+    }
+    if (seeds.length) {
+      flood(seeds, 0);
+      reachedArea = 0;
+    }
+  } else {
+    let bestId = -1;
+    let bestSize = 0;
+    let nextId = 0;
+    for (const g of gridList) {
+      for (let i = 0; i < g.walkable.length; i++) {
+        const n = g.offset + i;
+        if (!g.walkable[i] || area[n] >= 0) continue;
+        const size = flood([n], nextId);
+        if (size > bestSize) { bestSize = size; bestId = nextId; }
+        nextId++;
+      }
+    }
+    reachedArea = bestId;
+  }
+
+  const reachedFloors = new Set<string>();
+  const reachedPlaces = new Set<string>();
+  if (reachedArea >= 0) {
+    for (const g of gridList) {
+      for (let i = 0; i < g.walkable.length; i++) {
+        if (area[g.offset + i] === reachedArea) {
+          reachedFloors.add(g.floor.id);
+          break;
+        }
+      }
+    }
+    for (const b of map.blocks) {
+      if (visitorRole(b) !== 'place') continue;
+      const g = grids.get(b.floorId);
+      if (!g) continue;
+      if (accessCells(b, g, onFloor.get(b.floorId) ?? []).some((c) => area[c] === reachedArea)) {
+        reachedPlaces.add(b.id);
+      }
+    }
+  }
+
+  return { reachedPlaces, reachedFloors, linkedFloors };
 }

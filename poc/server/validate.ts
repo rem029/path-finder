@@ -1,5 +1,5 @@
 import type { Block, BlockGroup, Building, CameraView, Floor, MapData } from '../src/core/types.ts';
-import { BLOCK_SHAPE_VALUES, BLOCK_TYPES, DEFAULT_SETTINGS, isConnector, isMediaSrc, isPoint, MAX_INFO_ROWS, safeUrl, VISITOR_CAMERAS, VISITOR_ROLES } from '../src/core/types.ts';
+import { BLOCK_SHAPE_VALUES, BLOCK_TYPES, DEFAULT_SETTINGS, DOOR_SIDES, isConnector, isMediaSrc, isPoint, MAX_INFO_ROWS, safeUrl, VISITOR_CAMERAS, VISITOR_ROLES } from '../src/core/types.ts';
 import { normalizeRotation } from '../src/core/blockShape.ts';
 import type { InfoRow } from '../src/core/types.ts';
 import type { FloorShape } from '../src/core/types.ts';
@@ -142,6 +142,15 @@ export function parseMap(id: string, body: any): MapData {
     if (notice) block.notice = notice;
     if (b.closed === true && isConnector(block.type)) block.closed = true;
     if (b.walls === true && block.type === 'room') block.walls = true;
+    if (
+      block.type === 'room' &&
+      b.door && typeof b.door === 'object' &&
+      DOOR_SIDES.includes(b.door.side) &&
+      typeof b.door.at === 'number' && Number.isFinite(b.door.at)
+    ) {
+      const at = Math.round(Math.min(1, Math.max(0, b.door.at)) * 1000) / 1000 || 0;
+      block.door = { side: b.door.side, at };
+    }
     const rotation = typeof b.rotation === 'number' || typeof b.rotation === 'string' ? normalizeRotation(b.rotation) : 0;
     if (rotation && !isPoint(block.type)) block.rotation = rotation;
     if (!block.id || blockIds.has(block.id)) throw new Error('Block ids must be unique');

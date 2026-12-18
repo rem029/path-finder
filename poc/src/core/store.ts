@@ -1,18 +1,20 @@
 import { api } from './api.ts';
 import { Emitter } from './emitter.ts';
+import { DEFAULT_EDITOR_SETTINGS, getSettings, setSettings } from './settings.ts';
 import type { RouteResult } from './pathfinder.ts';
 import type { Block, BlockGroup, BlockType, Building, Floor, MapData } from './types.ts';
 import { TYPE_DEFAULTS, isConnector, isPoint } from './types.ts';
-import { blockSiteRect, buildingCentre, buildingOf, floorCoversSitePoint, floorElevation as calcFloorElevation, floorPlacement, floorsIn as containerFloors, floorWorldRect, fromSite, placeAroundCentre } from './buildings.ts';
+import { blockSiteRect, buildingCentre, buildingOf, floorCoversSitePoint, floorElevation as calcFloorElevation, floorPlacement, floorsIn as containerFloors, floorTitle as formatFloorTitle, floorWorldRect, fromSite, placeAroundCentre } from './buildings.ts';
 import { applyTidyPlan, checkWalkways, gapWalkways, planTidyFloor, type WalkwayCheck } from './walkways.ts';
 import { unreachablePlaces } from './pathfinder.ts';
 import { blockCellBounds, blockRotation, normalizeRotation, type PickableShape } from './blockShape.ts';
 import { ringShops, type RingOptions } from './ring.ts';
 import { doorwayOnWall } from './walls.ts';
 
-export type Tool = 'hand' | 'move' | 'scale' | 'rotate' | 'draw';
+export type Tool = 'hand' | 'move' | 'scale' | 'rotate' | 'draw' | 'place';
 export type DrawPreset = 'walledRoom' | null;
 export type PlaceMode = 'draw' | 'drag';
+export const PLACE_SCALES = [0.5, 0.75, 1, 1.5, 2, 3] as const;
 export type Mode = 'edit' | 'play';
 export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error';
 /** One block, several blocks (same floor), a group (acts like its blocks), a floor, or a building. */
@@ -55,8 +57,7 @@ export const SHOW_TYPES: { key: string; label: string; types: BlockType[] }[] = 
   { key: 'marker', label: 'Markers', types: ['marker'] },
 ];
 const HIDDEN_TYPES = 'wayfinder:hidden-types';
-const ROTATE_SNAP = 'wayfinder:rotateSnap';
-const PLACE_MODE = 'wayfinder:placeMode';
+const isVisitorPath = () => typeof location !== 'undefined' && /^\/v\/[A-Za-z0-9-]+(?:\/[^/]+)?\/?$/.test(location.pathname);
 
 /** What Tidy walkways did, for the toast. */
 export interface TidyResult {
@@ -80,12 +81,6 @@ const CLIP_BLOCK = 'wayfinder:clip-block';
 const CLIP_PROPS = 'wayfinder:clip-props';
 const readClip = <T,>(key: string): T | null => {
   try { return JSON.parse(localStorage.getItem(key) ?? 'null') as T | null; } catch { return null; }
-};
-const readPlaceMode = (): PlaceMode => {
-  try {
-    const v = localStorage.getItem(PLACE_MODE);
-    return v === 'drag' || v === '"drag"' ? 'drag' : 'draw';
-  } catch { return 'draw'; }
 };
 /** Properties copied by "Copy properties": the look and outline, not the name, place or size. */
 const PROP_KEYS = ['color', 'height', 'shape', 'radius', 'turn', 'fit', 'points', 'holes', 'categoryId'] as const;
@@ -217,20 +212,26 @@ class Store extends Emitter<Events> {
   drawPreset: DrawPreset = null;
   /** Outline given to newly drawn blocks. */
   drawShape: PickableShape = 'rect';
+  /** Ghost rotation in degrees while placing (editor only, not saved). */
+  placeRotation = 0;
+  /** Ghost size multiplier while placing (step in PLACE_SCALES; editor only, not saved). */
+  placeScale = 1;
+  /** Visitor mode: the map can be viewed and routed, never edited or saved. */
+  readOnly = isVisitorPath();
   /** How the bottom bar places blocks: draw a box on the floor, or drag from the bar. */
-  placeMode: PlaceMode = readPlaceMode();
+  placeMode: PlaceMode = this.readOnly ? DEFAULT_EDITOR_SETTINGS.placeMode : getSettings().placeMode;
   mode: Mode = 'edit';
   saveStatus: SaveStatus = 'saved';
   saveError = '';
   route: RouteResult | null = null;
-  /** Visitor mode: the map can be viewed and routed, never edited or saved. */
-  readOnly = false;
   /** Public id of the loaded map's visitor snapshot, if published. */
   publishId: string | null = null;
   /** Show filter (editor only, saved per browser): block types not drawn or pickable while editing. */
   hiddenTypes = new Set<BlockType>(readClip<BlockType[]>(HIDDEN_TYPES) ?? []);
   /** Editor rotation snap (saved per browser): true = 15° steps in the inspector and rotate gizmo; false = 0.5° free. */
-  rotateSnap: boolean = readClip<boolean>(ROTATE_SNAP) ?? true;
+  rotateSnap: boolean = this.readOnly ? DEFAULT_EDITOR_SETTINGS.rotateSnap : getSettings().rotateSnap;
+  /** Editor position snap (saved per browser): true = snap to centres and edges with guide lines. */
+  snap: boolean = this.readOnly ? DEFAULT_EDITOR_SETTINGS.snap : getSettings().snap;
 
   private undoStack: string[] = [];
   private redoStack: string[] = [];
@@ -281,9 +282,8 @@ class Store extends Emitter<Events> {
   floorTitle(floorId: string | null): string {
     const f = this.floor(floorId);
     if (!f || !this.map) return '';
-    const b = buildingOf(this.map, f);
     // Floors on the site keep their own name ("Site", "G · Theme park"); building floors get the building's.
-    return b ? `${b.name} · ${f.name}` : f.name;
+    return formatFloorTitle(this.map, f);
   }
   floor(id: string | null) {
     return this.map?.floors.find((f) => f.id === id) ?? null;
@@ -471,26 +471,57 @@ class Store extends Emitter<Events> {
     this.emit('tool', this.tool);
   }
 
+  /** Turns the placement ghost clockwise by 90° when Snap is on, or 15° when off. */
+  turnPlace() {
+    if (isPoint(this.drawType) || this.drawType === 'doorway') return;
+    this.placeRotation = normalizeRotation(this.placeRotation + (this.snap ? 90 : 15));
+    this.emit('tool', this.tool);
+  }
+
+  /** Steps the placement ghost's size up or down in PLACE_SCALES (clamped). */
+  scalePlace(dir: 1 | -1) {
+    if (isPoint(this.drawType) || this.drawType === 'doorway') return;
+    const i = PLACE_SCALES.indexOf(this.placeScale as (typeof PLACE_SCALES)[number]);
+    const idx = i === -1 ? PLACE_SCALES.indexOf(1) : i;
+    const next = PLACE_SCALES[Math.max(0, Math.min(PLACE_SCALES.length - 1, idx + dir))];
+    if (next === this.placeScale) return;
+    this.placeScale = next;
+    this.emit('tool', this.tool);
+  }
+
   setDrawType(type: BlockType, preset: DrawPreset = null) {
     const nextPreset = type === 'room' ? preset : null;
     if (this.drawType === type && this.drawPreset === nextPreset) return;
     this.drawType = type;
     this.drawPreset = nextPreset;
+    this.placeRotation = 0;
+    this.placeScale = 1;
     this.emit('tool', this.tool);
   }
 
   setPlaceMode(mode: PlaceMode) {
     if (this.placeMode === mode) return;
     this.placeMode = mode;
-    try { localStorage.setItem(PLACE_MODE, mode); } catch { /* ignore */ }
-    if (mode === 'drag' && this.tool === 'draw') this.tool = 'move';
+    if (!this.readOnly) setSettings({ placeMode: mode });
+    if (mode === 'drag' && this.tool === 'draw') this.tool = 'place';
+    else if (mode === 'draw' && this.tool === 'place') this.tool = 'draw';
     this.emit('tool', this.tool);
+  }
+
+  /** Picks a block to place or draw, matching the active placement mode. */
+  pickBlock(type: BlockType, preset: DrawPreset = null) {
+    this.setTool(this.placeMode === 'drag' ? 'place' : 'draw', type, preset);
   }
 
   setTool(tool: Tool, drawType?: BlockType, drawPreset: DrawPreset = null) {
     if (drawType) {
+      const nextPreset = drawType === 'room' ? drawPreset : null;
+      if (this.drawType !== drawType || this.drawPreset !== nextPreset) {
+        this.placeRotation = 0;
+        this.placeScale = 1;
+      }
       this.drawType = drawType;
-      this.drawPreset = drawType === 'room' ? drawPreset : null;
+      this.drawPreset = nextPreset;
     }
     this.tool = tool;
     this.emit('tool', tool);
@@ -499,8 +530,10 @@ class Store extends Emitter<Events> {
   setMode(mode: Mode) {
     if (mode === this.mode || (this.readOnly && mode === 'edit')) return;
     this.mode = mode;
-    if (mode === 'play') this.select(null);
-    else this.setRoute(null);
+    if (mode === 'play') {
+      this.select(null);
+      if (this.tool === 'place') this.setTool('move');
+    } else this.setRoute(null);
     this.setFocusFloor(null);
     this.emit('mode', mode);
   }
@@ -568,10 +601,11 @@ class Store extends Emitter<Events> {
     }
   }
 
-  addBlock(type: BlockType, floorId: string, x: number, y: number, w: number, h: number): Block {
+  addBlock(type: BlockType, floorId: string, x: number, y: number, w: number, h: number, rotation = 0): Block {
     const d = TYPE_DEFAULTS[type];
     const walledRoom = type === 'room' && this.drawPreset === 'walledRoom';
     const count = this.map!.blocks.filter((b) => b.type === type).length + 1;
+    const rot = isPoint(type) || type === 'doorway' ? 0 : normalizeRotation(rotation);
     const block: Block = {
       id: uid(), floorId, type, x, y, w, h,
       height: walledRoom ? 0.1 : d.height, color: d.color,
@@ -579,6 +613,7 @@ class Store extends Emitter<Events> {
       linkId: null, direction: 'both',
       ...(walledRoom ? { walls: true } : {}),
       ...(this.drawShape !== 'rect' && !isPoint(type) ? { shape: this.drawShape } : {}),
+      ...(rot ? { rotation: rot } : {}),
     };
     if (this.hiddenTypes.has(type)) {
       const entry = SHOW_TYPES.find((t) => t.types.includes(type));
@@ -615,9 +650,10 @@ class Store extends Emitter<Events> {
         m.blocks.forEach((o) => o.linkId === b.linkId && (o.direction = patch.direction!));
       }
       if (patch.type && !isConnector(patch.type)) b.linkId = null;
-      if (patch.type && patch.type !== 'room') delete b.walls;
+      if (patch.type && patch.type !== 'room') { delete b.walls; delete b.door; }
       if (patch.type && isPoint(patch.type)) delete b.rotation;
       if (patch.walls === false) delete b.walls;
+      if ('door' in patch && !patch.door) delete b.door;
       if ('rotation' in patch) {
         const r = blockRotation(b);
         if (r && !isPoint(b.type)) b.rotation = r;
@@ -703,7 +739,10 @@ class Store extends Emitter<Events> {
         const p = typeof patch === 'function' ? patch(b) : patch;
         Object.assign(b, p);
         if (movesBlock(p)) moved.push(b.id);
+        if (p.type && p.type !== 'room') { delete b.walls; delete b.door; }
         if (p.type && isPoint(p.type)) delete b.rotation;
+        if (p.walls === false) delete b.walls;
+        if ('door' in p && !p.door) delete b.door;
         if ('rotation' in p) {
           const r = blockRotation(b);
           if (r && !isPoint(b.type)) b.rotation = r;
@@ -1026,11 +1065,19 @@ class Store extends Emitter<Events> {
     this.setHiddenTypes(next);
   }
 
-  /** Toggles 15° rotation snapping (persisted in localStorage; shared by the inspector and rotate gizmo). */
+  /** Toggles 15° rotation snapping (persisted in editor settings; shared by the inspector and rotate gizmo). */
   setRotateSnap(snap: boolean) {
     if (this.rotateSnap === snap) return;
     this.rotateSnap = snap;
-    try { localStorage.setItem(ROTATE_SNAP, JSON.stringify(snap)); } catch { /* ignore */ }
+    if (!this.readOnly) setSettings({ rotateSnap: snap });
+    this.emit('view', undefined);
+  }
+
+  /** Toggles snapping to centres and edges (persisted in editor settings). */
+  setSnap(on: boolean) {
+    if (this.snap === on) return;
+    this.snap = on;
+    if (!this.readOnly) setSettings({ snap: on });
     this.emit('view', undefined);
   }
 

@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { getSettings } from '../core/settings.ts';
+import { store } from '../core/store.ts';
 
 export type DragMode = 'orbit' | 'look' | 'pan' | null;
 
@@ -44,18 +46,18 @@ export class CameraController {
   /** Returns false to ignore input (e.g. while a gizmo is being dragged). */
   enabled = () => true;
   onChange: () => void = () => {};
-  /** Whether a single finger should orbit. False while drawing, so the finger draws instead. */
-  touchOrbit = () => true;
-  /** Whether a plain left-drag may pan. False while drawing or grabbing a gizmo handle. */
-  mousePan = () => true;
+  /** Whether a single finger should orbit. False while drawing, or when dragging the placement ghost. */
+  touchOrbit: (e?: PointerEvent) => boolean = () => true;
+  /** Whether a plain left-drag may pan. False while drawing, grabbing a gizmo handle, or dragging a selected block. */
+  mousePan: (e?: PointerEvent) => boolean = () => true;
   /** Visitors: free 3D, a fixed angle (pan and zoom only), or a flat top-down plan. */
   lock: 'free' | 'angle' | 'top' = 'free';
   /** Called when a second finger lands, so tools can abandon a one-finger action. */
   onMultiTouch: () => void = () => {};
 
   private drag: DragMode = null;
-  /** A plain left press that becomes a pan once it moves past the click slop. */
-  private pendingPan: { id: number; x: number; y: number } | null = null;
+  /** A plain left press that becomes a pan or orbit once it moves past the click slop. */
+  private pendingPan: { id: number; x: number; y: number; mode: 'pan' | 'orbit' } | null = null;
   private last = new THREE.Vector2();
   private keys = new Set<string>();
   private flySpeed = 1;
@@ -273,18 +275,36 @@ export class CameraController {
     return e.button === 1 || e.button === 2 || (e.button === 0 && (e.altKey || this.handTool()));
   }
 
+  private mouseControls() {
+    if (store.readOnly) return { leftDrag: 'pan' as const, rightDrag: 'look' as const };
+    const s = getSettings();
+    return { leftDrag: s.leftDrag, rightDrag: s.rightDrag };
+  }
+
   private onDown = (e: PointerEvent) => {
     if (e.pointerType === 'touch') return this.touchDown(e);
     if (!this.enabled()) return;
+    const { leftDrag, rightDrag } = this.mouseControls();
     if (!this.wantsPointer(e)) {
-      // A plain click still reaches the tools; only dragging turns it into a pan.
-      if (e.button === 0 && this.mousePan()) this.pendingPan = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      // A plain click still reaches the tools; only dragging turns it into a camera move.
+      if (e.button === 0 && this.mousePan(e)) {
+        const mode: 'pan' | 'orbit' = this.lock !== 'free' ? 'pan' : leftDrag;
+        this.pendingPan = { id: e.pointerId, x: e.clientX, y: e.clientY, mode };
+      }
       return;
     }
     this.anim = null;
     this.stopMotion();
     this.vel = { x: 0, y: 0, t: e.timeStamp };
-    this.drag = e.button === 2 ? (e.altKey ? 'pan' : 'look') : e.button === 1 ? 'pan' : e.altKey ? 'orbit' : 'pan';
+    if (e.button === 2) {
+      this.drag = e.altKey ? (rightDrag === 'pan' ? 'orbit' : 'pan') : rightDrag;
+    } else if (e.button === 1) {
+      this.drag = 'pan';
+    } else if (e.altKey) {
+      this.drag = leftDrag === 'pan' ? 'orbit' : 'pan';
+    } else {
+      this.drag = 'pan';
+    }
     if (this.lock !== 'free') this.drag = 'pan';
     this.last.set(e.clientX, e.clientY);
     this.dom.setPointerCapture(e.pointerId);
@@ -301,10 +321,10 @@ export class CameraController {
       this.anim = null;
       this.stopMotion();
       this.vel = { x: 0, y: 0, t: e.timeStamp };
-      this.drag = 'pan';
+      this.drag = p.mode;
       this.last.set(p.x, p.y);
       this.dom.setPointerCapture(e.pointerId);
-      this.dom.dataset.cameraDrag = 'pan';
+      this.dom.dataset.cameraDrag = p.mode;
     }
     if (!this.drag) return;
     const dx = e.clientX - this.last.x;
@@ -373,7 +393,7 @@ export class CameraController {
     if (this.touches.size === 1) {
       this.touchStart = { x: e.clientX, y: e.clientY };
       this.last.set(e.clientX, e.clientY);
-      this.touchMode = this.handTool() ? 'pan' : this.touchOrbit() ? 'pending' : 'none';
+      this.touchMode = this.handTool() ? 'pan' : this.touchOrbit(e) ? 'pending' : 'none';
     } else if (this.touches.size === 2) {
       this.touchMode = 'gesture';
       this.gesture = this.measure();
