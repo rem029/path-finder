@@ -4,12 +4,12 @@ import type { RouteResult } from './pathfinder.ts';
 import type { Block, BlockGroup, BlockType, Building, Floor, MapData } from './types.ts';
 import { TYPE_DEFAULTS, isConnector, isPoint } from './types.ts';
 import { blockSiteRect, buildingOf, floorElevation as calcFloorElevation, floorsIn as containerFloors, floorWorldRect, fromSite } from './buildings.ts';
-import { checkWalkways, gapRects, type WalkwayCheck } from './walkways.ts';
+import { applyTidyPlan, checkWalkways, gapWalkways, planTidyFloor, type WalkwayCheck } from './walkways.ts';
 import { unreachablePlaces } from './pathfinder.ts';
-import type { PickableShape } from './blockShape.ts';
+import { blockCellBounds, blockRotation, type PickableShape } from './blockShape.ts';
 import { ringShops, type RingOptions } from './ring.ts';
 
-export type Tool = 'hand' | 'move' | 'scale' | 'draw';
+export type Tool = 'hand' | 'move' | 'scale' | 'rotate' | 'draw';
 export type Mode = 'edit' | 'play';
 export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error';
 /** One block, several blocks (same floor), a group (acts like its blocks), a floor, or a building. */
@@ -52,14 +52,17 @@ export const SHOW_TYPES: { key: string; label: string; types: BlockType[] }[] = 
   { key: 'marker', label: 'Markers', types: ['marker'] },
 ];
 const HIDDEN_TYPES = 'wayfinder:hidden-types';
+const ROTATE_SNAP = 'wayfinder:rotateSnap';
 
 /** What Tidy walkways did, for the toast. */
 export interface TidyResult {
-  /** Gap cells filled, and the walkway blocks added for them. */
+  /** Gap cells filled, and the walkway blocks produced for plain walkways. */
   filled: number;
   added: number;
   /** Walkways cut back (or removed when nothing was left). */
   cut: number;
+  /** Number of traced walkways plain walkways were merged into (0 when not merged). */
+  merged: number;
   /** Walkways with a drawn outline that overlap but were left alone. */
   skipped: Block[];
   /** Places on the floor that still can't be walked to. */
@@ -75,7 +78,7 @@ const readClip = <T,>(key: string): T | null => {
   try { return JSON.parse(localStorage.getItem(key) ?? 'null') as T | null; } catch { return null; }
 };
 /** Properties copied by "Copy properties": the look and outline, not the name, place or size. */
-const PROP_KEYS = ['color', 'height', 'shape', 'radius', 'turn', 'fit', 'points', 'categoryId'] as const;
+const PROP_KEYS = ['color', 'height', 'shape', 'radius', 'turn', 'fit', 'points', 'holes', 'categoryId'] as const;
 /** Added by "Copy with details": what visitors read on the card (not the name or link name). */
 const DETAIL_KEYS = ['brand', 'description', 'imageId', 'logo', 'photos', 'info', 'url', 'visitor', 'notice'] as const;
 const EMPTY_DETAILS: Partial<Block> = { brand: '', description: '', imageId: null, logo: null, photos: [], info: undefined, url: null, visitor: undefined, notice: undefined };
@@ -202,6 +205,8 @@ class Store extends Emitter<Events> {
   publishId: string | null = null;
   /** Show filter (editor only, saved per browser): block types not drawn or pickable while editing. */
   hiddenTypes = new Set<BlockType>(readClip<BlockType[]>(HIDDEN_TYPES) ?? []);
+  /** Editor rotation snap (saved per browser): true = 15° steps in the inspector and rotate gizmo; false = 0.5° free. */
+  rotateSnap: boolean = readClip<boolean>(ROTATE_SNAP) ?? true;
 
   private undoStack: string[] = [];
   private redoStack: string[] = [];
@@ -543,7 +548,13 @@ class Store extends Emitter<Events> {
       }
       if (patch.type && !isConnector(patch.type)) b.linkId = null;
       if (patch.type && patch.type !== 'room') delete b.walls;
+      if (patch.type && isPoint(patch.type)) delete b.rotation;
       if (patch.walls === false) delete b.walls;
+      if ('rotation' in patch) {
+        const r = blockRotation(b);
+        if (r && !isPoint(b.type)) b.rotation = r;
+        else delete b.rotation;
+      }
     }, { coalesce });
   }
 
@@ -574,7 +585,7 @@ class Store extends Emitter<Events> {
     const src = ids.map((id) => this.block(id)).filter((b): b is Block => !!b);
     if (!src.length) return;
     const floor = this.floor(src[0].floorId)!;
-    const x1 = Math.max(...src.map((b) => b.x + b.w)), y1 = Math.max(...src.map((b) => b.y + b.h));
+    const x1 = Math.max(...src.map((b) => blockCellBounds(b).x1)), y1 = Math.max(...src.map((b) => blockCellBounds(b).y1));
     const dx = x1 < floor.gridW ? 1 : 0, dy = y1 < floor.gridH ? 1 : 0;
     const sel = this.selection;
     const whole = sel?.kind === 'group' ? this.group(sel.id) : null;
@@ -599,8 +610,9 @@ class Store extends Emitter<Events> {
     const blocks = ids.map((id) => this.block(id)).filter((b): b is Block => !!b);
     if (!blocks.length) return;
     const floor = this.floor(blocks[0].floorId)!;
-    const x0 = Math.min(...blocks.map((b) => b.x)), y0 = Math.min(...blocks.map((b) => b.y));
-    const x1 = Math.max(...blocks.map((b) => b.x + b.w)), y1 = Math.max(...blocks.map((b) => b.y + b.h));
+    const bs = blocks.map(blockCellBounds);
+    const x0 = Math.min(...bs.map((r) => r.x0)), y0 = Math.min(...bs.map((r) => r.y0));
+    const x1 = Math.max(...bs.map((r) => r.x1)), y1 = Math.max(...bs.map((r) => r.y1));
     dx = Math.max(-x0, Math.min(dx, floor.gridW - x1));
     dy = Math.max(-y0, Math.min(dy, floor.gridH - y1));
     if (!dx && !dy) return;
@@ -611,7 +623,17 @@ class Store extends Emitter<Events> {
   /** Sets the same values on several blocks, as one undo step. */
   patchBlocks(ids: string[], patch: Partial<Block> | ((b: Block) => Partial<Block>), coalesce?: string) {
     const set = new Set(ids);
-    this.update((m) => m.blocks.forEach((b) => set.has(b.id) && Object.assign(b, typeof patch === 'function' ? patch(b) : patch)), { coalesce });
+    this.update((m) => m.blocks.forEach((b) => {
+      if (!set.has(b.id)) return;
+      const p = typeof patch === 'function' ? patch(b) : patch;
+      Object.assign(b, p);
+      if (p.type && isPoint(p.type)) delete b.rotation;
+      if ('rotation' in p) {
+        const r = blockRotation(b);
+        if (r && !isPoint(b.type)) b.rotation = r;
+        else delete b.rotation;
+      }
+    }), { coalesce });
   }
 
   // ── Clipboard ──────────────────────────────────────────
@@ -702,12 +724,13 @@ class Store extends Emitter<Events> {
     const p: Partial<Block> = { ...clip.props };
     const pin = b.type === 'kiosk' || b.type === 'marker';
     if (pin || b.type === 'walkway') delete p.height;
-    if (pin) { delete p.shape; delete p.radius; delete p.turn; delete p.points; delete p.fit; }
+    if (pin) { delete p.shape; delete p.radius; delete p.turn; delete p.rotation; delete p.points; delete p.holes; delete p.fit; }
+    else if ('rotation' in p && !blockRotation(p)) delete p.rotation;
     if ('categoryId' in p) {
       if (b.type === 'room' || b.type === 'marker') p.categoryId = this.categoryFor(clip.mapId, p.categoryId, clip.category);
       else delete p.categoryId;
     }
-    if (p.shape !== 'custom') delete p.points;
+    if (p.shape !== 'custom') { delete p.points; delete p.holes; }
     // JSON has no undefined: null stands for "not set" in copied details.
     for (const k of ['info', 'visitor', 'notice'] as const) if (k in p && p[k] == null) p[k] = undefined;
     // Uploaded images belong to their map; a logo from another map is left out.
@@ -921,6 +944,14 @@ class Store extends Emitter<Events> {
     const hidden = types.every((t) => next.has(t));
     types.forEach((t) => (hidden ? next.delete(t) : next.add(t)));
     this.setHiddenTypes(next);
+  }
+
+  /** Toggles 15° rotation snapping (persisted in localStorage; shared by the inspector and rotate gizmo). */
+  setRotateSnap(snap: boolean) {
+    if (this.rotateSnap === snap) return;
+    this.rotateSnap = snap;
+    try { localStorage.setItem(ROTATE_SNAP, JSON.stringify(snap)); } catch { /* ignore */ }
+    this.emit('view', undefined);
   }
 
   /** Creates a copy of a connector on the floor above/below in the same building (or site) and links the two. */
@@ -1167,50 +1198,41 @@ class Store extends Emitter<Events> {
   /** Gaps and overlaps on a floor (see walkways.ts). */
   walkwayCheck(floorId: string): WalkwayCheck | null {
     const floor = this.floor(floorId);
-    return floor ? checkWalkways(floor, this.blocksOn(floorId)) : null;
+    return floor ? checkWalkways(floor, this.blocksOn(floorId), this.map ?? undefined) : null;
   }
 
   /**
-   * Tidy walkways, one undo step: fills bare floor with walkway and cuts walkway back where a room,
-   * obstacle, stairs or escalator covers it. Cut pieces keep everything of the original (name, details…).
+   * Tidy walkways, one undo step: merges plain walkways and bare floor into one traced walkway block
+   * per 4-connected area (with holes for rooms, buildings, etc.) and cuts named/non-plain walkways
+   * back where covered. Already-tidy floors do nothing (no undo entry).
    */
   tidyWalkways(floorId: string): TidyResult | null {
-    const check = this.walkwayCheck(floorId);
-    if (!check) return null;
-    const rects = gapRects(check);
-    const skipped = check.skipped.map((id) => this.block(id)!);
-    if (rects.length || check.cuts.length) {
+    if (!this.map) return null;
+    const floor = this.floor(floorId);
+    if (!floor) return null;
+    const plan = planTidyFloor(floor, this.blocksOn(floorId), this.map, uid);
+    const skipped = plan.skippedIds.map((id) => this.block(id)!).filter(Boolean);
+    if (plan.changed) {
       this.update((m) => {
-        for (const r of rects) {
-          m.blocks.push({ id: uid(), floorId, type: 'walkway', ...r, ...TYPE_DEFAULTS.walkway, label: '', linkId: null, direction: 'both' });
-        }
-        for (const cut of check.cuts) {
-          const i = m.blocks.findIndex((b) => b.id === cut.id);
-          const src = m.blocks[i];
-          // The first piece keeps the block (its id and link name); the rest are copies.
-          const pieces = cut.keep.map((r, k) => (k === 0 ? Object.assign(src, r) : { ...structuredClone(src), ...r, id: uid(), slug: null }));
-          m.blocks.splice(i, 1, ...pieces);
-        }
+        applyTidyPlan(m, plan, uid);
         pruneGroups(m);
       });
       if (!this.selectionValid(this.selection)) this.select(null);
       else if (this.selection?.kind === 'blocks') this.select(this.selectionFor(this.selection.ids));
     }
     return {
-      filled: check.gaps, added: rects.length, cut: check.cuts.length, skipped,
+      filled: plan.filled, added: plan.added, cut: plan.cut, merged: plan.merged, skipped,
       unreachable: this.map ? unreachablePlaces(this.map, floorId) : [],
     };
   }
 
-  /** Covers every free cell of the floor's shape with walkway, nothing else. Returns how many blocks were added. */
+  /** Covers every free cell of the floor's shape with traced walkway blocks, nothing else. Returns how many blocks were added. */
   fillFloorWithWalkway(floorId: string): number {
     const check = this.walkwayCheck(floorId);
-    const rects = check ? gapRects(check) : [];
-    if (!rects.length) return 0;
-    this.update((m) => {
-      for (const r of rects) m.blocks.push({ id: uid(), floorId, type: 'walkway', ...r, ...TYPE_DEFAULTS.walkway, label: '', linkId: null, direction: 'both' });
-    });
-    return rects.length;
+    const blocks = check ? gapWalkways(floorId, check, uid) : [];
+    if (!blocks.length) return 0;
+    this.update((m) => { m.blocks.push(...blocks); });
+    return blocks.length;
   }
 
   /**

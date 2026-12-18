@@ -1,7 +1,7 @@
 import { store } from '../core/store.ts';
 import { buildingOf } from '../core/buildings.ts';
 import type { Block, BlockGroup, BlockShape, BlockType, Direction } from '../core/types.ts';
-import { BLOCK_SHAPES, floorTrims, radiiOf, shapeOf } from '../core/blockShape.ts';
+import { BLOCK_SHAPES, blockCellBounds, blockRotation, floorTrims, normalizeRotation, radiiOf, shapeOf } from '../core/blockShape.ts';
 import { CATEGORY_PRESETS, MAX_INFO_ROWS, TYPE_DEFAULTS, hasDetails, imageUrl, isConnector, isPlace, isPoint, isStartPoint, logoSrc, safeUrl, visitorRole, visitorUrl } from '../core/types.ts';
 import type { InfoRow, VisitorRole } from '../core/types.ts';
 import { api } from '../core/api.ts';
@@ -37,6 +37,7 @@ export class Inspector {
     store.on('activeFloor', () => this.render());
     store.on('publish', () => this.render());
     store.on('clipboard', () => store.selectedBlock() && this.render());
+    store.on('view', () => this.key() !== this.shapeKey && this.render());
     store.on('map', () => (this.key() === this.shapeKey ? this.bound.forEach((b) => b.refresh()) : this.render()));
   }
 
@@ -57,7 +58,7 @@ export class Inspector {
         + (g ? `:${g.hidden ?? ''}:${g.parentId ?? ''}:${store.group(g.parentId)?.name ?? ''}` : '')
       : '';
     const selId = sel ? (sel.kind === 'blocks' ? sel.ids.join(',') : sel.id) : '';
-    return [sel?.kind, selId, b?.type, form, bGroup, b?.linkId, links, buildings, floors, store.map?.blocks.length, cats, many].join('|');
+    return [sel?.kind, selId, b?.type, form, bGroup, b?.linkId, links, buildings, floors, store.map?.blocks.length, cats, many, store.rotateSnap ? 1 : 0].join('|');
   }
 
   render() {
@@ -107,12 +108,12 @@ export class Inspector {
 
     const baseSection = group ? (() => {
       const bounds = () => {
-        const bs = store.groupBlocks(group.id);
+        const bs = store.groupBlocks(group.id).map(blockCellBounds);
         if (!bs.length) return { x: 0, y: 0, w: 0, h: 0 };
-        const x0 = Math.min(...bs.map((b) => b.x));
-        const y0 = Math.min(...bs.map((b) => b.y));
-        const x1 = Math.max(...bs.map((b) => b.x + b.w));
-        const y1 = Math.max(...bs.map((b) => b.y + b.h));
+        const x0 = Math.min(...bs.map((b) => b.x0));
+        const y0 = Math.min(...bs.map((b) => b.y0));
+        const x1 = Math.max(...bs.map((b) => b.x1));
+        const y1 = Math.max(...bs.map((b) => b.y1));
         return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
       };
       const init = bounds();
@@ -258,7 +259,6 @@ export class Inspector {
     const get = () => store.block(id)!;
     const patch = (p: Partial<Block>, key?: string) => store.patchBlock(id, p, key);
     const floor = store.floor(b.floorId)!;
-    const shape = shapeOf(b);
 
     const header = h('div', { class: 'insp-header' },
       h('span', { class: `type-dot type-dot--${b.type}`, style: `--c:${b.color}` }),
@@ -271,20 +271,38 @@ export class Inspector {
     const yField = numberField('Y', () => get().y, (v) => patch({ y: v }, `y:${id}`), { min: 0, max: floor.gridH - 1 });
     const wField = numberField('W', () => get().w, (v) => patch({ w: v }, `w:${id}`), { min: 1, max: floor.gridW });
     const hField = numberField('H', () => get().h, (v) => patch({ h: v }, `h:${id}`), { min: 1, max: floor.gridH });
-    const turn = !isPoint(b.type) && (shape === 'triangle' || shape === 'hexagon')
-      ? h('div', { class: 'field' },
-        h('span', { class: 'field__label', text: 'Turn' }),
-        h('div', { class: 'field__control btn-row' },
-          h('button', {
-            class: 'btn btn--sm', type: 'button', title: 'Turn a quarter',
-            onclick: () => store.patchBlock(id, { turn: ((get().turn ?? 0) + 1) % 4 }),
-          }, icon('rotate'), 'Turn 90°')))
-      : null;
+    const rotField = isPoint(b.type) ? null : this.bind(numberField(
+      'Rotation',
+      () => blockRotation(get()),
+      (v) => {
+        const next = normalizeRotation(store.rotateSnap ? Math.round(v / 15) * 15 : v);
+        if (next !== blockRotation(get())) patch({ rotation: next || undefined }, `rot:${id}`);
+      },
+      { min: -180, max: 180, step: store.rotateSnap ? 15 : 0.5, unit: '°' },
+    ));
+    const rotControls = isPoint(b.type) ? null : h('div', { class: 'field' },
+      h('span', { class: 'field__label' }),
+      h('div', { class: 'field__control btn-row' },
+        h('button', {
+          class: 'btn btn--sm', type: 'button', title: 'Turn 90° clockwise',
+          onclick: () => {
+            const next = normalizeRotation(blockRotation(get()) + 90);
+            store.patchBlock(id, { rotation: next || undefined });
+          },
+        }, icon('rotate'), 'Turn 90°'),
+        h('label', { class: 'toggle toggle--inline', title: 'Snap to 15° steps' },
+          h('input', {
+            type: 'checkbox', checked: store.rotateSnap,
+            onchange: (e: Event) => store.setRotateSnap((e.target as HTMLInputElement).checked),
+          }),
+          h('span', { class: 'toggle__track' }),
+          h('span', { text: 'Snap' }))));
     const flat = b.type === 'walkway';
     const base = section('Base',
       this.bind(pairField('Position', xField, yField)),
       isPoint(b.type) ? null : this.bind(pairField('Size', wField, hField)),
-      turn,
+      rotField,
+      rotControls,
       flat ? null : this.bind(numberField('Height', () => get().height, (v) => patch({ height: v }, `height:${id}`),
         { min: 0.1, max: 50, step: 0.1, unit: 'm' })),
     );
@@ -585,7 +603,7 @@ export class Inspector {
             const n = store.addShopRing(id, { count: r.count, depth: r.depth, gap: r.gap, start: r.start });
             const w = n && r.walkway ? store.fillFloorWithWalkway(id) : 0;
             note.textContent = n
-              ? `Added ${n} shops${w ? ` and ${w} walkway blocks` : ''}. Undo (Ctrl Z) to try other settings.`
+              ? `Added ${n} shops${w ? ` and ${w} walkway${w === 1 ? '' : 's'}` : ''}. Undo (Ctrl Z) to try other settings.`
               : 'No room left in the ring: lower the depth or clear some blocks.';
           },
         }, icon('plus'), 'Add shop ring')),

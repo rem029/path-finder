@@ -83,7 +83,7 @@ export class Palette {
     });
     this.el.replaceChildren(
       h('div', { class: 'palette__tools mobile-only', role: 'toolbar', 'aria-label': 'Transform tools' },
-        tool('move', 'move', 'Move'), tool('scale', 'scale', 'Scale')),
+        tool('move', 'move', 'Move'), tool('scale', 'scale', 'Scale'), tool('rotate', 'rotate', 'Rotate')),
       h('div', { class: 'palette__group', role: 'toolbar', 'aria-label': 'Blocks' },
         h('span', { class: 'palette__label', text: 'Draw' }), ...blocks),
       this.shapeGroup,

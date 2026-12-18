@@ -204,9 +204,14 @@ function storedBlock(b: Block): Block {
 function formJson(b: Block) {
   const f: Partial<Block> = {};
   if (b.shape && b.shape !== 'rect') f.shape = b.shape;
-  if (b.shape === 'custom' && b.points?.length) f.points = b.points.map(([u, v]) => [Math.round(u * 1e4) / 1e4, Math.round(v * 1e4) / 1e4]);
+  const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+  if (b.shape === 'custom' && b.points?.length) {
+    f.points = b.points.map(([u, v]) => [round6(u), round6(v)]);
+    if (b.holes?.length) f.holes = b.holes.map((h) => h.map(([u, v]) => [round6(u), round6(v)]));
+  }
   if (b.radius?.some((r) => r > 0)) f.radius = b.radius;
   if (b.turn) f.turn = b.turn;
+  if (b.rotation) f.rotation = b.rotation;
   if (b.fit === false) f.fit = false;
   if (b.groupId) f.groupId = b.groupId;
   if (b.info?.length) f.info = b.info;

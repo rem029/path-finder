@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Block, BlockType, Floor, MapData } from '../src/core/types.ts';
 import { DEFAULT_SETTINGS, TYPE_DEFAULTS } from '../src/core/types.ts';
-import { checkWalkways } from '../src/core/walkways.ts';
+import { cellTouchesFloor } from '../src/core/shape.ts';
+import { blockCellBounds, blockCellFull } from '../src/core/blockShape.ts';
 import { maskToRects } from '../src/core/rects.ts';
 
 /**
@@ -65,8 +66,15 @@ export function demoBuildHelpers(): MapData {
     (y >= 19 && y < 23 && [18, 32].includes(x)) || // slivers between south shops
     (y <= 2 && (x <= 2 || x >= W - 3)));          // the north corners
   for (const fl of floors) {
-    const { gap } = checkWalkways(fl, blocks.filter((b) => b.floorId === fl.id));
-    const mask = gap.map((row, y) => row.map((v, x) => v && !leaveBare(fl, x, y)));
+    const used = Array.from({ length: fl.gridH }, () => Array<boolean>(fl.gridW).fill(false));
+    for (const b of blocks) {
+      if (b.floorId !== fl.id) continue;
+      const full = blockCellFull(b, fl);
+      const { x0, y0, x1, y1 } = blockCellBounds(b);
+      for (let y = Math.max(0, y0); y < Math.min(fl.gridH, y1); y++)
+        for (let x = Math.max(0, x0); x < Math.min(fl.gridW, x1); x++) if (full(x, y)) used[y][x] = true;
+    }
+    const mask = used.map((row, y) => row.map((u, x) => !u && cellTouchesFloor(fl, x, y) && !leaveBare(fl, x, y)));
     for (const r of maskToRects(mask)) add(fl, 'walkway', r.x, r.y, r.w, r.h);
   }
 

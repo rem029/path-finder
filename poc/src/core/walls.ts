@@ -7,7 +7,7 @@
  */
 import type { Block, Floor } from './types.ts';
 import { isConnector } from './types.ts';
-import { blockCellTest, blockOutline, isPlainBox, type Pt, trimsTo } from './blockShape.ts';
+import { blockCellBounds, blockCellTest, blockOutline, blockRotation, isPlainBox, type Pt, trimsTo } from './blockShape.ts';
 import { floorContains, shapeOutline } from './shape.ts';
 
 export type DoorSide = 'top' | 'right' | 'bottom' | 'left';
@@ -31,8 +31,9 @@ function walkableMask(floor: Floor, blocksOnFloor: Block[]): Uint8Array {
   const walkable = new Uint8Array(gridW * gridH);
   const paint = (b: Block, fn: (i: number, x: number, y: number) => void) => {
     const covers = blockCellTest(b, floor);
-    for (let y = Math.max(0, b.y); y < Math.min(gridH, b.y + b.h); y++) {
-      for (let x = Math.max(0, b.x); x < Math.min(gridW, b.x + b.w); x++) {
+    const { x0, y0, x1, y1 } = blockCellBounds(b);
+    for (let y = Math.max(0, y0); y < Math.min(gridH, y1); y++) {
+      for (let x = Math.max(0, x0); x < Math.min(gridW, x1); x++) {
         if (covers(x, y)) fn(y * gridW + x, x, y);
       }
     }
@@ -60,13 +61,14 @@ function rectOutsideCells(room: Block, floor: Floor, walkable: Uint8Array): Reco
   const add = (side: DoorSide, x: number, y: number) => {
     if (x >= 0 && y >= 0 && x < gridW && y < gridH && walkable[y * gridW + x]) bySide[side].push({ x, y });
   };
-  for (let x = room.x; x < room.x + room.w; x++) {
-    add('top', x, room.y - 1);
-    add('bottom', x, room.y + room.h);
+  const { x0, y0, x1, y1 } = blockCellBounds(room);
+  for (let x = x0; x < x1; x++) {
+    add('top', x, y0 - 1);
+    add('bottom', x, y1);
   }
-  for (let y = room.y; y < room.y + room.h; y++) {
-    add('left', room.x - 1, y);
-    add('right', room.x + room.w, y);
+  for (let y = y0; y < y1; y++) {
+    add('left', x0 - 1, y);
+    add('right', x1, y);
   }
   return bySide;
 }
@@ -75,9 +77,12 @@ function rectOutsideCells(room: Block, floor: Floor, walkable: Uint8Array): Reco
 function shapedOutsideCells(room: Block, floor: Floor, walkable: Uint8Array): Record<DoorSide, { x: number; y: number }[]> {
   const { gridW, gridH } = floor;
   const covers = blockCellTest(room, floor);
+  const { x0, y0, x1, y1 } = blockCellBounds(room);
+  const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0);
+  const cx1 = Math.min(gridW, x1), cy1 = Math.min(gridH, y1);
   const inside = new Set<number>();
-  for (let y = room.y; y < room.y + room.h; y++) {
-    for (let x = room.x; x < room.x + room.w; x++) {
+  for (let y = cy0; y < cy1; y++) {
+    for (let x = cx0; x < cx1; x++) {
       if (covers(x, y)) inside.add(y * gridW + x);
     }
   }
@@ -86,14 +91,14 @@ function shapedOutsideCells(room: Block, floor: Floor, walkable: Uint8Array): Re
   const bySide: Record<DoorSide, { x: number; y: number }[]> = { top: [], right: [], bottom: [], left: [] };
   const seen: Record<DoorSide, Set<number>> = { top: new Set(), right: new Set(), bottom: new Set(), left: new Set() };
   const dirs: [DoorSide, number, number][] = [['top', 0, -1], ['right', 1, 0], ['bottom', 0, 1], ['left', -1, 0]];
-  for (let y = room.y; y < room.y + room.h; y++) {
-    for (let x = room.x; x < room.x + room.w; x++) {
+  for (let y = cy0; y < cy1; y++) {
+    for (let x = cx0; x < cx1; x++) {
       if (!inside.has(y * gridW + x)) continue;
       for (const [side, dx, dy] of dirs) {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= gridW || ny >= gridH) continue;
         const ni = ny * gridW + nx;
-        const inBox = nx >= room.x && nx < room.x + room.w && ny >= room.y && ny < room.y + room.h;
+        const inBox = nx >= cx0 && nx < cx1 && ny >= cy0 && ny < cy1;
         if ((inBox && inside.has(ni)) || !walkable[ni] || seen[side].has(ni)) continue;
         seen[side].add(ni);
         bySide[side].push({ x: nx, y: ny });
@@ -142,12 +147,13 @@ function pickDoorCells(room: Block, side: DoorSide, cells: { x: number; y: numbe
  * Finds the door for a walled room: the side with the most adjacent walkable cells (ties: bottom,
  * right, top, left), and the 2 adjacent outside cells nearest the middle of that side (1 if only
  * one exists). Null when no side touches a walkway. Deterministic.
+ * Pass `walkable` (gridW × gridH) to evaluate against a prebuilt walkable mask instead of `blocksOnFloor`.
  */
-export function roomDoor(room: Block, blocksOnFloor: Block[], floor: Floor): RoomDoor | null {
-  const walkable = walkableMask(floor, blocksOnFloor);
+export function roomDoor(room: Block, blocksOnFloor: Block[], floor: Floor, walkable?: Uint8Array): RoomDoor | null {
+  const mask = walkable ?? walkableMask(floor, blocksOnFloor);
   const bySide = isPlainBox(room, floor)
-    ? rectOutsideCells(room, floor, walkable)
-    : shapedOutsideCells(room, floor, walkable);
+    ? rectOutsideCells(room, floor, mask)
+    : shapedOutsideCells(room, floor, mask);
 
   let bestSide: DoorSide | null = null;
   let bestCells: { x: number; y: number }[] = [];
@@ -197,7 +203,7 @@ function subtractBox(seg: WallSegment, x0: number, y0: number, x1: number, y1: n
  * door band inside the room's bounding box edge.
  */
 export function roomWallSegments(room: Block, door: RoomDoor | null, floor?: Floor | null): WallSegment[] {
-  const x0 = room.x, y0 = room.y, x1 = room.x + room.w, y1 = room.y + room.h;
+  const { x0, y0, x1, y1 } = blockCellBounds(room);
   const hasDoor = !!door && door.cells.length > 0;
 
   if (isPlainBox(room, floor)) {
@@ -230,26 +236,33 @@ export function roomWallSegments(room: Block, door: RoomDoor | null, floor?: Flo
   const { outer, holes } = blockOutline(room, floor);
   let segs = loopSegments(outer);
   if (hasDoor) {
-    // 1-cell band inside the room's bounding box edge, inset slightly on the span & inner edges so
-    // perpendicular walls touching the door jambs or opposite wall (on 1-cell rooms) stay intact.
-    let bx0: number, by0: number, bx1: number, by1: number;
-    if (door.side === 'top' || door.side === 'bottom') {
-      const d0 = Math.max(x0, Math.min(...door.cells.map((c) => c.x)));
-      const d1 = Math.min(x1, Math.max(...door.cells.map((c) => c.x)) + 1);
-      bx0 = d0 + EPS;
-      bx1 = d1 - EPS;
-      if (door.side === 'top') { by0 = y0 - EPS; by1 = y0 + Math.min(1, room.h) - EPS; }
-      else { by0 = y1 - Math.min(1, room.h) + EPS; by1 = y1 + EPS; }
+    if (blockRotation(room) !== 0) {
+      // Turned rooms: cut the gap by subtracting each door cell's square grown by 0.5 cell on every side.
+      for (const c of door.cells) {
+        segs = segs.flatMap((s) => subtractBox(s, c.x - 0.5, c.y - 0.5, c.x + 1.5, c.y + 1.5));
+      }
     } else {
-      const d0 = Math.max(y0, Math.min(...door.cells.map((c) => c.y)));
-      const d1 = Math.min(y1, Math.max(...door.cells.map((c) => c.y)) + 1);
-      by0 = d0 + EPS;
-      by1 = d1 - EPS;
-      if (door.side === 'left') { bx0 = x0 - EPS; bx1 = x0 + Math.min(1, room.w) - EPS; }
-      else { bx0 = x1 - Math.min(1, room.w) + EPS; bx1 = x1 + EPS; }
-    }
-    if (bx1 > bx0 && by1 > by0) {
-      segs = segs.flatMap((s) => subtractBox(s, bx0, by0, bx1, by1));
+      // 1-cell band inside the room's bounding box edge, inset slightly on the span & inner edges so
+      // perpendicular walls touching the door jambs or opposite wall (on 1-cell rooms) stay intact.
+      let bx0: number, by0: number, bx1: number, by1: number;
+      if (door.side === 'top' || door.side === 'bottom') {
+        const d0 = Math.max(x0, Math.min(...door.cells.map((c) => c.x)));
+        const d1 = Math.min(x1, Math.max(...door.cells.map((c) => c.x)) + 1);
+        bx0 = d0 + EPS;
+        bx1 = d1 - EPS;
+        if (door.side === 'top') { by0 = y0 - EPS; by1 = y0 + Math.min(1, y1 - y0) - EPS; }
+        else { by0 = y1 - Math.min(1, y1 - y0) + EPS; by1 = y1 + EPS; }
+      } else {
+        const d0 = Math.max(y0, Math.min(...door.cells.map((c) => c.y)));
+        const d1 = Math.min(y1, Math.max(...door.cells.map((c) => c.y)) + 1);
+        by0 = d0 + EPS;
+        by1 = d1 - EPS;
+        if (door.side === 'left') { bx0 = x0 - EPS; bx1 = x0 + Math.min(1, x1 - x0) - EPS; }
+        else { bx0 = x1 - Math.min(1, x1 - x0) + EPS; bx1 = x1 + EPS; }
+      }
+      if (bx1 > bx0 && by1 > by0) {
+        segs = segs.flatMap((s) => subtractBox(s, bx0, by0, bx1, by1));
+      }
     }
   }
   for (const h of holes) segs.push(...loopSegments(h));
@@ -275,7 +288,8 @@ export function floorWallSegments(floor: Floor, blocksOnFloor: Block[] = []): Wa
   }
   for (const b of blocksOnFloor) {
     if (b.floorId !== floor.id || b.type !== 'doorway') continue;
-    segs = segs.flatMap((s) => subtractBox(s, b.x - EPS, b.y - EPS, b.x + b.w + EPS, b.y + b.h + EPS));
+    const { x0, y0, x1, y1 } = blockCellBounds(b);
+    segs = segs.flatMap((s) => subtractBox(s, x0 - EPS, y0 - EPS, x1 + EPS, y1 + EPS));
   }
   return segs;
 }

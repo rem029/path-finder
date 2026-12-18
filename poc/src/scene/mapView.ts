@@ -3,7 +3,7 @@ import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { maskToRects } from '../core/rects.ts';
 import { holeRadii, shapeOutline, shapeRadii } from '../core/shape.ts';
-import { blockOutline, isPlainBox, pointInPolygon, polygonArea, trimsTo } from '../core/blockShape.ts';
+import { blockCellBounds, blockOutline, blockRotation, isPlainBox, pointInPolygon, polygonArea, trimsTo } from '../core/blockShape.ts';
 import type { FloorShape } from '../core/types.ts';
 import { store } from '../core/store.ts';
 import { buildingOf, floorPlacement, floorsIn, storeyHeight } from '../core/buildings.ts';
@@ -416,7 +416,14 @@ export class MapView {
     if (isConnector(b.type)) {
       const tex = pattern(b.type).clone();
       // Extruded shapes carry UVs in cells already; the unit box needs the repeat.
-      if (shaped) tex.repeat.set(1, 1); else tex.repeat.set(b.w, b.h);
+      if (shaped) {
+        tex.repeat.set(1, 1);
+        const deg = blockRotation(b);
+        if (deg) {
+          tex.center.set(b.w / 2, b.h / 2);
+          tex.rotation = (deg * Math.PI) / 180;
+        }
+      } else tex.repeat.set(b.w, b.h);
       tex.needsUpdate = true;
       mat.map = tex;
     }
@@ -469,7 +476,14 @@ export class MapView {
     const label = this.labels.get(blockId);
     if (!mesh || !label) return;
     const [cu, cv] = (mesh.userData.center as [number, number] | undefined) ?? [0.5, 0.5];
-    label.position.set(mesh.position.x + mesh.scale.x * cu, mesh.scale.y + 0.25, mesh.position.z + mesh.scale.z * cv);
+    const lx = mesh.scale.x * cu, lz = mesh.scale.z * cv;
+    const phi = mesh.rotation.y;
+    const cos = Math.cos(phi), sin = Math.sin(phi);
+    label.position.set(
+      mesh.position.x + lx * cos + lz * sin,
+      mesh.scale.y + 0.25,
+      mesh.position.z - lx * sin + lz * cos,
+    );
   }
 
   private buildLinks() {
@@ -720,8 +734,9 @@ function footprintSlab(floor: Floor): THREE.BufferGeometry {
   const mask = Array.from({ length: floor.gridH }, () => Array<boolean>(floor.gridW).fill(false));
   for (const b of store.map?.blocks ?? []) {
     if (b.floorId !== floor.id) continue;
-    for (let y = Math.max(0, b.y); y < Math.min(floor.gridH, b.y + b.h); y++) {
-      for (let x = Math.max(0, b.x); x < Math.min(floor.gridW, b.x + b.w); x++) mask[y][x] = true;
+    const { x0, y0, x1, y1 } = blockCellBounds(b);
+    for (let y = Math.max(0, y0); y < Math.min(floor.gridH, y1); y++) {
+      for (let x = Math.max(0, x0); x < Math.min(floor.gridW, x1); x++) mask[y][x] = true;
     }
   }
   const parts = maskToRects(mask).map((r) =>
@@ -770,11 +785,13 @@ function shapedBlock(b: Block, floor: Floor | null | undefined) {
   const shape = new THREE.Shape(ring(outer));
   for (const hole of holes) shape.holes.push(new THREE.Path(ring(hole).reverse()));
   const geometry = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments: 1 })
-    .rotateX(Math.PI / 2)
-    .scale(1 / b.w, 1, 1 / b.h);
+    .rotateX(Math.PI / 2);
   // rotateX(+90°) maps the extrusion to y ∈ [0, -1]: lift it back onto the floor.
   geometry.translate(0, 1, 0);
-  return { geometry, edges: new THREE.EdgesGeometry(geometry, 25), center: labelPoint(outer, b) };
+  // Compute edges in true cell proportions before normalising so narrow turned blocks keep every corner edge.
+  const edges = new THREE.EdgesGeometry(geometry, 25).scale(1 / b.w, 1, 1 / b.h);
+  geometry.scale(1 / b.w, 1, 1 / b.h);
+  return { geometry, edges, center: labelPoint(outer, b) };
 }
 
 /** A point well inside the outline (as fractions of the block), for its label: the centroid, else the inside cell centre nearest to it. */
@@ -789,8 +806,9 @@ function labelPoint(pts: [number, number][], b: Block): [number, number] {
   let x = cx / (3 * a), y = cy / (3 * a);
   if (!pointInPolygon(pts, x, y)) {
     let best = Infinity;
-    for (let j = 0; j < b.h; j++) for (let i = 0; i < b.w; i++) {
-      const px = b.x + i + 0.5, py = b.y + j + 0.5, d = Math.hypot(px - x, py - y);
+    const { x0, y0, x1, y1 } = blockCellBounds(b);
+    for (let gy = y0; gy < y1; gy++) for (let gx = x0; gx < x1; gx++) {
+      const px = gx + 0.5, py = gy + 0.5, d = Math.hypot(px - x, py - y);
       if (d < best && pointInPolygon(pts, px, py)) { best = d; x = px; y = py; }
     }
   }

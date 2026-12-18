@@ -2,7 +2,7 @@ import { isConnector, isStartPoint, visitorRole } from './types.ts';
 import type { Block, BlockType, Floor, MapData } from './types.ts';
 import { blockSiteRect, buildingOf, floorPlacement, toSite } from './buildings.ts';
 import { floorContains } from './shape.ts';
-import { blockCellTest, isPlainBox, trimsTo } from './blockShape.ts';
+import { blockCellBounds, blockCellTest, isPlainBox, trimsTo } from './blockShape.ts';
 import { roomDoor } from './walls.ts';
 
 export interface RouteOptions {
@@ -83,8 +83,9 @@ function buildGrids(map: MapData, blocks: Block[]) {
     if (!g) return;
     const { gridW, gridH } = g.floor;
     const covers = blockCellTest(b, g.floor);
-    for (let y = Math.max(0, b.y); y < Math.min(gridH, b.y + b.h); y++)
-      for (let x = Math.max(0, b.x); x < Math.min(gridW, b.x + b.w); x++) if (covers(x, y)) fn(g, y * gridW + x);
+    const { x0, y0, x1, y1 } = blockCellBounds(b);
+    for (let y = Math.max(0, y0); y < Math.min(gridH, y1); y++)
+      for (let x = Math.max(0, x0); x < Math.min(gridW, x1); x++) if (covers(x, y)) fn(g, y * gridW + x);
   };
 
   blocks.forEach((b, bi) => {
@@ -113,11 +114,12 @@ function accessCells(b: Block, g: FloorGrid, blocksOnFloor: Block[]): number[] {
       .map((c) => g.offset + c.y * gridW + c.x);
   }
   const out: number[] = [];
+  const { x0, y0, x1, y1 } = blockCellBounds(b);
   // Shaped blocks (curved shops…): walkable cells next to the cells the outline covers, not the whole bounding box.
   if (!isPlainBox(b, g.floor)) {
     const covers = blockCellTest(b, g.floor);
     const seen = new Set<number>();
-    for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) {
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       if (!covers(x, y)) continue;
       for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const nx = x + dx, ny = y + dy;
@@ -128,10 +130,10 @@ function accessCells(b: Block, g: FloorGrid, blocksOnFloor: Block[]): number[] {
     }
     if (out.length) return out;
   }
-  for (let y = b.y - 1; y <= b.y + b.h; y++) {
-    for (let x = b.x - 1; x <= b.x + b.w; x++) {
+  for (let y = y0 - 1; y <= y1; y++) {
+    for (let x = x0 - 1; x <= x1; x++) {
       if (x < 0 || y < 0 || x >= gridW || y >= gridH) continue;
-      const corner = (x === b.x - 1 || x === b.x + b.w) && (y === b.y - 1 || y === b.y + b.h);
+      const corner = (x === x0 - 1 || x === x1) && (y === y0 - 1 || y === y1);
       if (corner) continue;
       const i = y * gridW + x;
       if (g.walkable[i]) out.push(g.offset + i);
@@ -281,7 +283,8 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
   const minLevelCost = opts.avoidStairs
     ? Math.min(LEVEL_COST.escalator, ELEVATOR_PER_LEVEL)
     : Math.min(LEVEL_COST.escalator, LEVEL_COST.stairs, ELEVATOR_PER_LEVEL);
-  const hx0 = to.x - 1, hx1 = to.x + to.w, hy0 = to.y - 1, hy1 = to.y + to.h;
+  const toBounds = blockCellBounds(to);
+  const hx0 = toBounds.x0 - 1, hx1 = toBounds.x1, hy0 = toBounds.y0 - 1, hy1 = toBounds.y1;
   const destContainer = buildingOf(map, gTo.floor)?.id ?? null;
   const destSite = blockSiteRect(map, gTo.floor, to);
   const sx0 = destSite.x0 - 1, sx1 = destSite.x1 + 1, sy0 = destSite.y0 - 1, sy1 = destSite.y1 + 1;
@@ -438,7 +441,10 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
     if (a.floorId === b.floorId) {
       walk += Math.hypot(b.x - a.x, b.y - a.y) * cell;
       cells++;
-      const hit = named.get(b.floorId)?.find((w) => b.x >= w.x && b.x < w.x + w.w && b.y >= w.y && b.y < w.y + w.h);
+      const hit = named.get(b.floorId)?.find((w) => {
+        const wb = blockCellBounds(w);
+        return b.x >= wb.x0 && b.x < wb.x1 && b.y >= wb.y0 && b.y < wb.y1;
+      });
       if (hit) seen.set(hit, (seen.get(hit) ?? 0) + 1);
       continue;
     }

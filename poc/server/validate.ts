@@ -1,5 +1,6 @@
 import type { Block, BlockGroup, Building, CameraView, Floor, MapData } from '../src/core/types.ts';
-import { BLOCK_SHAPE_VALUES, BLOCK_TYPES, DEFAULT_SETTINGS, isConnector, isMediaSrc, MAX_INFO_ROWS, safeUrl, VISITOR_CAMERAS, VISITOR_ROLES } from '../src/core/types.ts';
+import { BLOCK_SHAPE_VALUES, BLOCK_TYPES, DEFAULT_SETTINGS, isConnector, isMediaSrc, isPoint, MAX_INFO_ROWS, safeUrl, VISITOR_CAMERAS, VISITOR_ROLES } from '../src/core/types.ts';
+import { normalizeRotation } from '../src/core/blockShape.ts';
 import type { InfoRow } from '../src/core/types.ts';
 import type { FloorShape } from '../src/core/types.ts';
 import { slugify } from '../src/core/slug.ts';
@@ -87,6 +88,13 @@ export function parseMap(id: string, body: any): MapData {
 
   const blockIds = new Set<string>();
   const blocks: Block[] = body.blocks.map((b: any) => {
+    const hasCustom = b.shape === 'custom' && Array.isArray(b.points) && b.points.length >= 3;
+    const holes = hasCustom && Array.isArray(b.holes)
+      ? b.holes
+          .filter((h: any) => Array.isArray(h) && h.length >= 3)
+          .slice(0, 200)
+          .map((h: any) => h.slice(0, 2000).map((p: any) => [num(p?.[0], 0, 1, 0), num(p?.[1], 0, 1, 0)] as [number, number]))
+      : [];
     const block: Block = {
       id: str(b.id, 64),
       floorId: str(b.floorId, 64),
@@ -96,12 +104,13 @@ export function parseMap(id: string, body: any): MapData {
       w: int(b.w, 1, MAX_GRID, 1),
       h: int(b.h, 1, MAX_GRID, 1),
       height: num(b.height, 0.01, 50, 1),
-      shape: BLOCK_SHAPE_VALUES.includes(b.shape) && (b.shape !== 'custom' || (Array.isArray(b.points) && b.points.length >= 3)) ? b.shape : 'rect',
+      shape: BLOCK_SHAPE_VALUES.includes(b.shape) && (b.shape !== 'custom' || hasCustom) ? b.shape : 'rect',
       radius: Array.isArray(b.radius) ? [0, 1, 2, 3].map((i) => num(b.radius[i], 0, MAX_GRID, 0)) : [0, 0, 0, 0],
       turn: int(b.turn, 0, 3, 0),
-      ...(b.shape === 'custom' && Array.isArray(b.points) && b.points.length >= 3
-        ? { points: b.points.slice(0, 400).map((p: any) => [num(p?.[0], 0, 1, 0), num(p?.[1], 0, 1, 0)] as [number, number]) }
+      ...(hasCustom
+        ? { points: b.points.slice(0, 2000).map((p: any) => [num(p?.[0], 0, 1, 0), num(p?.[1], 0, 1, 0)] as [number, number]) }
         : {}),
+      ...(holes.length ? { holes } : {}),
       fit: b.fit !== false,
       color: color(b.color),
       label: str(b.label, 80),
@@ -131,6 +140,8 @@ export function parseMap(id: string, body: any): MapData {
     if (notice) block.notice = notice;
     if (b.closed === true && isConnector(block.type)) block.closed = true;
     if (b.walls === true && block.type === 'room') block.walls = true;
+    const rotation = typeof b.rotation === 'number' || typeof b.rotation === 'string' ? normalizeRotation(b.rotation) : 0;
+    if (rotation && !isPoint(block.type)) block.rotation = rotation;
     if (!block.id || blockIds.has(block.id)) throw new Error('Block ids must be unique');
     if (!floorIds.has(block.floorId)) throw new Error(`Block ${block.id} references an unknown floor`);
     blockIds.add(block.id);

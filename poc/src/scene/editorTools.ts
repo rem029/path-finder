@@ -1,9 +1,9 @@
-import { isPoint } from '../core/types.ts';
+import { TYPE_DEFAULTS, isPoint, type Block } from '../core/types.ts';
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import { blockCellBounds, blockRotation, normalizeRotation } from '../core/blockShape.ts';
 import { buildingOf } from '../core/buildings.ts';
 import { store } from '../core/store.ts';
-import { TYPE_DEFAULTS } from '../core/types.ts';
 import { toast } from '../ui/dom.ts';
 import type { CameraController } from './cameraController.ts';
 import type { MapView } from './mapView.ts';
@@ -13,7 +13,7 @@ const COARSE = window.matchMedia('(pointer: coarse)').matches;
 
 /**
  * Scene interaction: picking, drawing new blocks by dragging on the active
- * floor, and the Move / Scale gizmos (grid-snapped).
+ * floor, and the Move / Scale / Rotate gizmos.
  */
 export class EditorTools {
   readonly gizmo: TransformControls;
@@ -31,12 +31,16 @@ export class EditorTools {
   /** Several blocks selected: the gizmo moves this pivot and the blocks follow it. */
   private pivot = new THREE.Object3D();
   private multi: { ids: string[]; start: THREE.Vector3; origin: Map<string, THREE.Vector3>; bounds: { x0: number; y0: number; x1: number; y1: number } } | null = null;
+  /** Rotate mode: one or more blocks turning around `pivot` (centre cx, cz in floor cells). */
+  private turn: { ids: string[]; cx: number; cz: number; origin: Map<string, THREE.Vector3>; angle: number } | null = null;
   /** Building (or one of its floors) selected: the gizmo moves the pivot in site space and every floor follows. */
   private building: { id: string; start: THREE.Vector3; origin: Map<string, THREE.Vector3> } | null = null;
-  /** Shift held: a drag on the floor draws a selection box instead of panning. */
+  /** Shift held: a drag on the floor draws a selection box instead of panning, or flips rotate snap. */
   private shift = false;
   private boxEl: HTMLElement;
   private box: { x: number; y: number; cell: THREE.Vector2 } | null = null;
+  private angleEl: HTMLElement;
+  private pointer = { x: 0, y: 0 };
 
   constructor(dom: HTMLElement, scene: THREE.Scene, cam: CameraController, view: MapView) {
     this.dom = dom;
@@ -73,10 +77,19 @@ export class EditorTools {
     window.addEventListener('keydown', keys);
     window.addEventListener('keyup', keys);
     window.addEventListener('blur', () => (this.shift = false));
+    // Also read Shift from the pointer (capture runs before the gizmo's own listener), so a Shift held
+    // before the window had focus still flips rotate snapping.
+    const pointerShift = (e: PointerEvent) => (this.shift = e.shiftKey);
+    dom.addEventListener('pointerdown', pointerShift, true);
+    dom.addEventListener('pointermove', pointerShift, true);
+    this.pivot.rotation.order = 'YXZ';
     this.boxEl = document.createElement('div');
     this.boxEl.className = 'select-box';
     this.boxEl.hidden = true;
-    dom.parentElement?.append(this.boxEl);
+    this.angleEl = document.createElement('div');
+    this.angleEl.className = 'gizmo-angle';
+    this.angleEl.hidden = true;
+    dom.parentElement?.append(this.boxEl, this.angleEl);
     cam.onMultiTouch = () => this.cancel();
   }
 
@@ -85,6 +98,7 @@ export class EditorTools {
     this.down = null;
     this.drawing = false;
     this.preview.visible = false;
+    this.angleEl.hidden = true;
   }
 
   get busy() {
@@ -96,17 +110,58 @@ export class EditorTools {
     this.gizmo.camera = this.cam.camera;
     this.multi = null;
     this.building = null;
+    this.turn = null;
+    this.angleEl.hidden = true;
     this.pivot.removeFromParent();
-    const usable = store.mode === 'edit' && (store.tool === 'move' || store.tool === 'scale');
+    this.pivot.rotation.set(0, 0, 0);
+    this.gizmo.showX = true;
+    this.gizmo.showZ = true;
+    const usable = store.mode === 'edit' && (store.tool === 'move' || store.tool === 'scale' || store.tool === 'rotate');
     const ids = store.selectedIds();
-    if (ids.length > 1) {
+    if (usable && store.tool === 'rotate') {
+      const blocks = ids.map((id) => store.block(id)).filter((b): b is Block => !!b);
+      const floor = blocks.length ? this.view.floors.get(blocks[0].floorId) : null;
+      const sameFloor = blocks.every((b) => b.floorId === blocks[0].floorId);
+      const canTurn = blocks.length > 0 && sameFloor && !!floor && (blocks.length > 1 || !isPoint(blocks[0].type));
+      if (!canTurn) {
+        this.gizmo.detach();
+        this.attachedId = null;
+      } else {
+        let cx: number, cz: number;
+        if (blocks.length === 1) {
+          cx = blocks[0].x + blocks[0].w / 2;
+          cz = blocks[0].y + blocks[0].h / 2;
+        } else {
+          const bs = blocks.map(blockCellBounds);
+          const x0 = Math.min(...bs.map((r) => r.x0)), y0 = Math.min(...bs.map((r) => r.y0));
+          const x1 = Math.max(...bs.map((r) => r.x1)), y1 = Math.max(...bs.map((r) => r.y1));
+          cx = (x0 + x1) / 2;
+          cz = (y0 + y1) / 2;
+        }
+        this.pivot.position.set(cx, 0, cz);
+        floor.group.add(this.pivot);
+        this.pivot.updateWorldMatrix(true, false);
+        const turnIds = blocks.map((b) => b.id);
+        this.turn = {
+          ids: turnIds, cx, cz, angle: 0,
+          origin: new Map(turnIds.map((id) => [id, this.view.blockMeshes.get(id)?.position.clone() ?? new THREE.Vector3()])),
+        };
+        this.gizmo.attach(this.pivot);
+        this.attachedId = null;
+        this.gizmo.setMode('rotate');
+        this.gizmo.showX = false;
+        this.gizmo.showZ = false;
+        this.gizmo.showY = true;
+      }
+    } else if (ids.length > 1) {
       const blocks = ids.map((id) => store.block(id)!).filter(Boolean);
       const floor = this.view.floors.get(blocks[0]?.floorId ?? '');
       if (!usable || !floor) { this.gizmo.detach(); this.attachedId = null; }
       else {
         // Pivot at the middle of the selection, on the floor; moving it moves every block.
-        const x0 = Math.min(...blocks.map((b) => b.x)), y0 = Math.min(...blocks.map((b) => b.y));
-        const x1 = Math.max(...blocks.map((b) => b.x + b.w)), y1 = Math.max(...blocks.map((b) => b.y + b.h));
+        const bs = blocks.map(blockCellBounds);
+        const x0 = Math.min(...bs.map((r) => r.x0)), y0 = Math.min(...bs.map((r) => r.y0));
+        const x1 = Math.max(...bs.map((r) => r.x1)), y1 = Math.max(...bs.map((r) => r.y1));
         this.pivot.position.set(Math.round((x0 + x1) / 2), 0, Math.round((y0 + y1) / 2));
         floor.group.add(this.pivot);
         this.pivot.updateWorldMatrix(true, false);
@@ -224,6 +279,8 @@ export class EditorTools {
 
   // ── Pointer handling ─────────────────────────────────────
   private onDown = (e: PointerEvent) => {
+    this.pointer.x = e.clientX;
+    this.pointer.y = e.clientY;
     if (e.button !== 0 || this.cam.wantsPointer(e) || this.gizmo.axis) return;
     const cell = store.mode === 'edit' && store.tool === 'draw' ? this.cellAt(e) : null;
     this.down = { x: e.clientX, y: e.clientY, cell, button: e.button };
@@ -243,6 +300,8 @@ export class EditorTools {
   };
 
   private onMove = (e: PointerEvent) => {
+    this.pointer.x = e.clientX;
+    this.pointer.y = e.clientY;
     if (this.box) {
       const r = this.dom.getBoundingClientRect();
       const x = Math.min(this.box.x, e.clientX) - r.left, y = Math.min(this.box.y, e.clientY) - r.top;
@@ -284,7 +343,11 @@ export class EditorTools {
         const end = this.cellAt(e, true) ?? box.cell;
         const x0 = Math.min(box.cell.x, end.x), y0 = Math.min(box.cell.y, end.y), x1 = Math.max(box.cell.x, end.x) + 1, y1 = Math.max(box.cell.y, end.y) + 1;
         const hits = store.blocksOn(store.activeFloorId!)
-          .filter((b) => !store.isHiddenInEditor(b) && b.type !== 'walkway' && b.x < x1 && b.x + b.w > x0 && b.y < y1 && b.y + b.h > y0)
+          .filter((b) => {
+            if (store.isHiddenInEditor(b) || b.type === 'walkway') return false;
+            const bb = blockCellBounds(b);
+            return bb.x0 < x1 && bb.x1 > x0 && bb.y0 < y1 && bb.y1 > y0;
+          })
           .map((b) => b.id);
         store.select(store.selectionFor([...store.selectedIds(), ...hits]));
         return;
@@ -343,6 +406,34 @@ export class EditorTools {
 
   // ── Gizmo ────────────────────────────────────────────────
   private onGizmoChange = () => {
+    if (this.turn) {
+      const t = this.turn;
+      const raw = (-this.pivot.rotation.y * 180) / Math.PI;
+      const snap = store.rotateSnap !== this.shift;
+      let theta = snap ? Math.round(raw / 15) * 15 : Math.round(raw * 2) / 2;
+      if (theta === 0) theta = 0;
+      const phi = (-theta * Math.PI) / 180;
+      this.pivot.rotation.set(0, phi, 0);
+      t.angle = theta;
+
+      const cos = Math.cos(phi), sin = Math.sin(phi);
+      for (const id of t.ids) {
+        const mesh = this.view.blockMeshes.get(id), o = t.origin.get(id);
+        if (!mesh || !o) continue;
+        const dx = o.x - t.cx, dz = o.z - t.cz;
+        mesh.position.set(t.cx + dx * cos + dz * sin, o.y, t.cz - dx * sin + dz * cos);
+        mesh.rotation.set(0, phi, 0);
+        this.view.placeLabel(id);
+      }
+
+      const r = this.dom.getBoundingClientRect();
+      const sign = theta > 0 ? '+' : theta < 0 ? '−' : '';
+      this.angleEl.textContent = `${sign}${Math.abs(theta)}°`;
+      this.angleEl.style.left = `${this.pointer.x - r.left + this.dom.offsetLeft + 14}px`;
+      this.angleEl.style.top = `${this.pointer.y - r.top + this.dom.offsetTop - 28}px`;
+      this.angleEl.hidden = false;
+      return;
+    }
     if (this.building) {
       const b = this.building;
       const x = THREE.MathUtils.clamp(Math.round(this.pivot.position.x), -2000, 2000) || 0;
@@ -386,6 +477,60 @@ export class EditorTools {
   };
 
   private onGizmoCommit = () => {
+    if (this.turn) {
+      const t = this.turn;
+      this.angleEl.hidden = true;
+      const resetPreview = () => {
+        for (const id of t.ids) {
+          const mesh = this.view.blockMeshes.get(id), o = t.origin.get(id);
+          if (mesh && o) { mesh.position.copy(o); mesh.rotation.set(0, 0, 0); this.view.placeLabel(id); }
+        }
+        this.pivot.rotation.set(0, 0, 0);
+      };
+      if (!t.angle) { resetPreview(); return; }
+      const blocks = t.ids.map((id) => store.block(id)).filter((b): b is Block => !!b);
+      const floor = blocks.length ? store.floor(blocks[0].floorId) : null;
+      if (!blocks.length || !floor) { resetPreview(); return; }
+
+      const rad = (t.angle * Math.PI) / 180;
+      const cos = Math.cos(rad), sin = Math.sin(rad);
+      const single = blocks.length === 1;
+      const next = new Map<string, Partial<Block>>();
+      for (const b of blocks) {
+        let x = b.x, y = b.y;
+        if (!single) {
+          const dx = b.x + b.w / 2 - t.cx;
+          const dy = b.y + b.h / 2 - t.cz;
+          x = Math.round(t.cx + dx * cos - dy * sin - b.w / 2);
+          y = Math.round(t.cz + dx * sin + dy * cos - b.h / 2);
+        }
+        if (isPoint(b.type)) next.set(b.id, { x, y });
+        else {
+          const rot = normalizeRotation(blockRotation(b) + t.angle);
+          next.set(b.id, { x, y, rotation: rot || undefined });
+        }
+      }
+
+      const bs = blocks.map((b) => {
+        const p = next.get(b.id)!;
+        return blockCellBounds({ x: p.x!, y: p.y!, w: b.w, h: b.h, rotation: p.rotation });
+      });
+      const x0 = Math.min(...bs.map((r) => r.x0)), y0 = Math.min(...bs.map((r) => r.y0));
+      const x1 = Math.max(...bs.map((r) => r.x1)), y1 = Math.max(...bs.map((r) => r.y1));
+      const shiftX = x1 - x0 <= floor.gridW ? (x0 < 0 ? -x0 : x1 > floor.gridW ? floor.gridW - x1 : 0) : 0;
+      const shiftY = y1 - y0 <= floor.gridH ? (y0 < 0 ? -y0 : y1 > floor.gridH ? floor.gridH - y1 : 0) : 0;
+      if (shiftX || shiftY) {
+        for (const p of next.values()) { p.x! += shiftX; p.y! += shiftY; }
+      }
+
+      const changed = blocks.some((b) => {
+        const p = next.get(b.id)!;
+        return p.x !== b.x || p.y !== b.y || (!isPoint(b.type) && (p.rotation ?? 0) !== blockRotation(b));
+      });
+      if (!changed) { resetPreview(); return; }
+      store.patchBlocks(blocks.map((b) => b.id), (b) => next.get(b.id)!);
+      return;
+    }
     if (this.building) {
       const b = this.building;
       const x = THREE.MathUtils.clamp(Math.round(this.pivot.position.x), -2000, 2000) || 0;

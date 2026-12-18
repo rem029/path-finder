@@ -1,4 +1,5 @@
 import type { Block, Building, Floor, MapData } from './types.ts';
+import { blockCellBounds } from './blockShape.ts';
 
 /** Where a floor sits on the site: building position & quarter turns (0 on site) and base elevation in metres. */
 export interface FloorPlacement {
@@ -122,9 +123,10 @@ export function fromSite(map: MapData, floor: Floor, sx: number, sy: number): { 
 }
 
 /** Axis-aligned footprint of a block's box on the site, in site cells. */
-export function blockSiteRect(map: MapData, floor: Floor, b: Pick<Block, 'x' | 'y' | 'w' | 'h'>): WorldRect {
-  const a = toSite(map, floor, b.x, b.y);
-  const c = toSite(map, floor, b.x + b.w, b.y + b.h);
+export function blockSiteRect(map: MapData, floor: Floor, b: Pick<Block, 'x' | 'y' | 'w' | 'h' | 'rotation'>): WorldRect {
+  const { x0, y0, x1, y1 } = blockCellBounds(b);
+  const a = toSite(map, floor, x0, y0);
+  const c = toSite(map, floor, x1, y1);
   return {
     x0: Math.min(a.x, c.x),
     y0: Math.min(a.y, c.y),

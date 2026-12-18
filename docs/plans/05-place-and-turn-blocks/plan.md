@@ -1,6 +1,6 @@
 # 05 · Place and turn blocks: drag from the bar, quick actions, any-angle rotation, automatic doorways
 
-Status: Planned (2026-12-18). Questions answered 2026-12-18 (see Decisions); ready to start when asked.
+Status: In progress. Steps 1–3 built 2026-12-18 (bounds, block rotation, rotate gizmo `E`). Deviation: `turn` on triangles and hexagons is kept (it orients the shape inside its box) and `rotation` turns the whole block on top of it; converting `turn` to `rotation` would break triangles where w ≠ h.
 
 ## Goal
 
@@ -116,16 +116,29 @@ between their centres. That works at any angle, and so does the heuristic.
 - The building inspector's 0° / 90° / 180° / 270° buttons become a Rotation field with Snap and Turn 90°.
 - The building gizmo gets the rotate mode too.
 
-## 3 · Drag blocks from the bottom bar
+## 3 · A floating bottom bar: Mode, Blocks, Shape (asked 2026-12-18)
 
-- Pointer down on a bar button, then a move of more than a few pixels starts a drag. A short tap keeps
-  today's "choose this block to draw".
-- While dragging over the scene, a ghost of the block (default size for its type, as when drawing)
-  follows the cell under the pointer on the active floor, and turns red where it can't go.
-- Letting go places it there in one `store.update` (one Ctrl Z) and selects it. Letting go outside the
-  scene cancels.
-- Uses pointer events, so touch drag works on iPad. Point types (screen, marker) place a single cell.
-- Doorways placed this way auto-link like drawn ones (part 5).
+The row of ten block buttons becomes one small floating bar at the bottom centre of the scene, so
+there is less to scan. From left to right:
+- **Mode**: **Draw** or **Drag**, a two-button switch.
+  - Draw: pick a block, then drag a box on the floor to draw it at any size (as today).
+  - Drag: press the Blocks button and drag it into the scene. A ghost of the block (default size for
+    its type) follows the cell under the pointer on the active floor and turns red where it can't go.
+    Letting go places it there in one `store.update` (one Ctrl Z) and selects it; letting go outside
+    the scene cancels. Pointer events, so it works by touch on an iPad. Screens and markers place one cell.
+    Doorways placed this way auto-link like drawn ones (part 5).
+- **Blocks**: one button showing the current type (swatch and name). It opens a menu in sections:
+  - Places: Room, Screen, Marker
+  - Paths: Walkway, Doorway
+  - Between floors: Stairs, Escalator, Elevator
+  - Barriers: Obstacle, Wall
+
+  The number keys 1–0 still pick a type and start drawing.
+- **Shape**: rectangle, oval, triangle, hexagon (today's shape picker), hidden for screens and markers.
+- **Floor switcher**: ▼ Ground floor ▲, as today.
+- **On phones**: Move, Scale, Rotate stay in the bar.
+
+The hint line stays, just above the bar. The bar never shows on the visitor page or in Play.
 
 ## 4 · Quick actions on a selected block
 
@@ -171,12 +184,13 @@ Each step ships on its own and keeps every demo working.
    - Meshes, cells, walls.
    - `turn` read as `rotation`.
 3. **Rotate gizmo mode** (`E`), with Snap, Shift, and group rotation around the centre.
-4. **Building rotation.**
+4. **Floating bottom bar** (part 3): Mode (Draw / Drag), Blocks menu, Shape, floor switcher; drag from the bar
+   with mouse and touch.
+5. **Building rotation.**
    - `toSite` / `fromSite` with real angles; doorway pairing by site point.
    - The building inspector and gizmo.
    - The check scripts (Riverside, Oasis) still pass at 0°, and pass again with a building turned 25°.
-5. **Quick actions bar** (blocks, groups, connectors, buildings).
-6. **Drag from the bottom bar** (mouse and touch).
+6. **Quick actions bar** (blocks, groups, connectors, buildings).
 7. **Doorway inside a building**, as in part 5.
 8. **Wrap-up.**
    - A demo map with a building turned at an angle and turned shops along a curved street, placed with

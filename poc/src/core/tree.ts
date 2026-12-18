@@ -14,6 +14,7 @@
 import type { Block, BlockGroup, BlockType, Building, Direction, Floor, FloorShape, MapData, MapSettings } from './types.ts';
 import { BLOCK_TYPES } from './types.ts';
 import { storeyHeight } from './buildings.ts';
+import { blockCellBounds } from './blockShape.ts';
 
 /** What a block does. Containers: building, floor, group. Everything else sits on a floor or in a group. */
 export type BlockKind =
@@ -143,12 +144,13 @@ export function upgradeMap(map: MapData): MapDoc {
   // Each group's bounding box in floor cells: every block under it, nested groups included.
   const box = new Map<BlockGroup, { x: number; y: number; w: number; h: number }>();
   for (const b of map.blocks) {
+    const bb = blockCellBounds(b);
     for (const g of chain(groupOf(b))) {
       const r = box.get(g);
-      if (!r) { box.set(g, { x: b.x, y: b.y, w: b.w, h: b.h }); continue; }
-      const x1 = Math.max(r.x + r.w, b.x + b.w), y1 = Math.max(r.y + r.h, b.y + b.h);
-      r.x = Math.min(r.x, b.x);
-      r.y = Math.min(r.y, b.y);
+      if (!r) { box.set(g, { x: bb.x0, y: bb.y0, w: bb.x1 - bb.x0, h: bb.y1 - bb.y0 }); continue; }
+      const x1 = Math.max(r.x + r.w, bb.x1), y1 = Math.max(r.y + r.h, bb.y1);
+      r.x = Math.min(r.x, bb.x0);
+      r.y = Math.min(r.y, bb.y0);
       r.w = x1 - r.x;
       r.h = y1 - r.y;
     }
