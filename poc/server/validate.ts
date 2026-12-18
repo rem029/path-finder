@@ -58,6 +58,7 @@ export function parseMap(id: string, body: any): MapData {
       const turn = int(b?.turn, 0, 3, 0);
       const rotation = typeof b?.rotation === 'number' || typeof b?.rotation === 'string' ? normalizeRotation(b.rotation) : 0;
       const elevation = num(b?.elevation, -50, 500, 0);
+      const standsOn = str(b?.standsOn, 64);
       return {
         id: str(b?.id, 64),
         name: str(b?.name, 60).trim() || 'Building',
@@ -66,6 +67,7 @@ export function parseMap(id: string, body: any): MapData {
         ...(turn ? { turn } : {}),
         ...(rotation ? { rotation } : {}),
         ...(elevation ? { elevation } : {}),
+        ...(standsOn ? { standsOn } : {}),
       };
     })
     .filter((b: Building) => b.id && !buildingIds.has(b.id) && buildingIds.add(b.id));
@@ -87,6 +89,10 @@ export function parseMap(id: string, body: any): MapData {
   }));
   const floorIds = new Set(floors.map((f) => f.id));
   if (floors.some((f) => !f.id) || floorIds.size !== floors.length) throw new Error('Floor ids must be unique');
+  const layoutFloorIds = new Set(floors.filter((f) => !f.buildingId).map((f) => f.id));
+  for (const b of buildings) {
+    if (b.standsOn && !layoutFloorIds.has(b.standsOn)) delete b.standsOn;
+  }
 
   const blockIds = new Set<string>();
   const blocks: Block[] = body.blocks.map((b: any) => {

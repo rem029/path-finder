@@ -95,8 +95,9 @@ part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host cont
 `/v/demo-souq` (plan 02: details on every block), `/v/demo-build-helpers` (plan 04: tidy walkways, Show menu),
 `/v/demo-riverside-campus` (plan 03: buildings, walls, lifts, entrances and a skybridge),
 `/v/demo-crescent-lane` (plan 05: shops turned along a curved lane, a building turned 25° with one entrance doorway),
-`/v/demo-builder-yard` (plan 06: every block placed with snap and the fit check, moved doors on walled rooms, 0 problems).
+`/v/demo-builder-yard` (plan 06: every block placed with snap and the fit check, moved doors on walled rooms, 0 problems),
+`/v/demo-lantern-quay` (plan 07: two layout levels, Quay and an underground Concourse, each holding its buildings; Harbour Market opens onto both).
 
 ## Next
-Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (done) → 05 place and turn blocks (done) → 06 builder mode (done) → 07 layout tree (planned, open questions) → 08 merge blocks (planned, open questions).
+Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (done) → 05 place and turn blocks (done) → 06 builder mode (done) → 07 layout tree (done) → 08 merge blocks (planned, open questions).
 See `docs/plans/README.md` for the status of each.

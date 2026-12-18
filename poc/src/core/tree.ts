@@ -49,6 +49,8 @@ export interface TreeBlock extends Omit<Block, 'floorId' | 'type' | 'groupId'> {
   hidden?: boolean;
   /** Building: ground level on the site, in metres. */
   elevation?: number;
+  /** Building: layout floor it stands on (see Building.standsOn). */
+  standsOn?: string;
 }
 
 /** The stored map: settings plus one flat list of tree blocks (parents linked by `parentId`). */
@@ -106,6 +108,7 @@ export function upgradeMap(map: MapData): MapDoc {
     if (b.turn !== undefined) tb.turn = b.turn;
     if (b.rotation !== undefined) tb.rotation = b.rotation;
     if (b.elevation !== undefined) tb.elevation = b.elevation;
+    if (b.standsOn !== undefined) tb.standsOn = b.standsOn;
     return tb;
   });
 
@@ -233,6 +236,7 @@ export function flattenDoc(doc: MapDoc): MapData {
       if (b.turn !== undefined) out.turn = b.turn;
       if (b.rotation !== undefined) out.rotation = b.rotation;
       if (b.elevation !== undefined) out.elevation = b.elevation;
+      if (b.standsOn !== undefined) out.standsOn = b.standsOn;
       return out;
     })
     : [];
@@ -270,7 +274,7 @@ export function flattenDoc(doc: MapDoc): MapData {
     if (!at) continue;
     const {
       parentId: _p, kind, level: _l, visible: _v, onDemand: _o, surface: _s, floorShape: _fs,
-      walkwayMinGap: _w, hidden: _h, elevation: _e, ownHeight: _oh, ...rest
+      walkwayMinGap: _w, hidden: _h, elevation: _e, standsOn: _so, ownHeight: _oh, ...rest
     } = tb;
     const b: Block = { ...rest, floorId: at.floorId, type: kind as BlockType, x: at.x, y: at.y };
     if (at.groupId !== null) b.groupId = at.groupId;

@@ -22,6 +22,22 @@ export function buildingRotation(b: Building): number {
   return b.rotation !== undefined ? normalizeRotation(b.rotation) : normalizeRotation((b.turn ?? 0) * 90);
 }
 
+/**
+ * Layout floor (a floor with no building) this building stands on, for the editor tree.
+ * Uses `b.standsOn` when it names a layout floor, else the layout floor at `b.elevation`
+ * (within 0.01 m), else the lowest layout floor.
+ */
+export function buildingLayout(map: MapData, b: Building): Floor | undefined {
+  const layouts = floorsIn(map, null);
+  if (!layouts.length) return undefined;
+  if (b.standsOn) {
+    const named = layouts.find((f) => f.id === b.standsOn);
+    if (named) return named;
+  }
+  const elev = b.elevation ?? 0;
+  return layouts.find((f) => Math.abs(floorElevation(map, f) - elev) <= 0.01) ?? layouts[0];
+}
+
 /** Snaps near-exact 0 / ±1 trig values so quarter turns stay exact integers without float noise. */
 const snapTrig = (v: number) =>
   Math.abs(v) < 1e-9 ? 0 : Math.abs(v - 1) < 1e-9 ? 1 : Math.abs(v + 1) < 1e-9 ? -1 : v;

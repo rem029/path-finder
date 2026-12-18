@@ -7,7 +7,7 @@ import { blockCellBounds, blockOutline, blockRotation, isPlainBox, pointInPolygo
 import type { FloorShape } from '../core/types.ts';
 import { store } from '../core/store.ts';
 import { getSettings, setSettings, type LabelMode } from '../core/settings.ts';
-import { buildingOf, floorPlacement, floorsIn, storeyHeight } from '../core/buildings.ts';
+import { buildingLayout, buildingOf, floorPlacement, floorsIn, storeyHeight } from '../core/buildings.ts';
 import { gapRects, type WalkwayCheck } from '../core/walkways.ts';
 import { floorWallSegments, roomDoor, roomWallSegments, type RoomDoor, type WallSegment } from '../core/walls.ts';
 import type { Block, BlockDoor, BlockType, Floor } from '../core/types.ts';
@@ -169,6 +169,25 @@ export class MapView {
     const targetContainer = buildingOf(store.map, target)?.id ?? null;
     if (focusContainer !== targetContainer) return false;
     return floorsIn(store.map, focusContainer).filter((f) => f.visible).length > 1;
+  }
+
+  /**
+   * Edit mode fade kind when a layout floor is active: 'active' for the active floor,
+   * 'near' for buildings standing on it, 'far' for other layout floors and buildings on
+   * them, or 'dim' for the normal edit fade.
+   */
+  private editFade(floorId: string): 'active' | 'near' | 'far' | 'dim' {
+    const map = store.map;
+    if (store.mode !== 'edit' || store.readOnly || !map) return 'dim';
+    const activeId = store.activeFloorId;
+    if (floorId === activeId) return 'active';
+    const active = activeId ? store.floor(activeId) : undefined;
+    if (!active || buildingOf(map, active)) return 'dim';
+    const target = store.floor(floorId);
+    if (!target) return 'dim';
+    const targetBuilding = buildingOf(map, target);
+    if (!targetBuilding) return 'far';
+    return buildingLayout(map, targetBuilding)?.id === activeId ? 'near' : 'far';
   }
 
   /** Materials easing towards a new opacity, advanced in tick(). */
@@ -608,13 +627,15 @@ export class MapView {
       // Play: a floor picked in the floor list stays solid; the other visible floors fade to 20%.
       const unfocused = this.isUnfocused(id);
       const dim = editing ? !active : offRoute || unfocused;
+      const fadeKind = editing ? this.editFade(id) : null;
+      const blockDim = fadeKind === 'far' ? 0.06 : fadeKind === 'near' ? 0.35 : DIM_OPACITY;
       f.group.visible = visible;
       f.grid.visible = editing && active;
-      f.tag.visible = visible && (!dim || unfocused);
+      f.tag.visible = visible && (!dim || unfocused) && fadeKind !== 'far';
       f.tag.element.classList.toggle('is-active', (editing && active) || (!editing && id === store.focusFloorId));
       (f.outline.material as THREE.LineBasicMaterial).color.set(editing && active ? 0x4c9bff : this.outlineColor);
-      this.fade(f.slab.material as THREE.Material, dim ? 0.1 : editing ? 0.92 : 0.4);
-      this.fade(f.outline.material as THREE.Material, dim ? 0.3 : 1, false);
+      this.fade(f.slab.material as THREE.Material, fadeKind === 'far' ? 0.04 : dim ? 0.1 : editing ? 0.92 : 0.4);
+      this.fade(f.outline.material as THREE.Material, fadeKind === 'far' ? 0.12 : dim ? 0.3 : 1, false);
       f.group.children.forEach((child) => {
         if (child instanceof THREE.Mesh && child.userData.blockId) {
           const blk = store.block(child.userData.blockId);
@@ -628,10 +649,10 @@ export class MapView {
             const we = child.userData.walkwayEdges as THREE.LineSegments | undefined;
             if (we) {
               we.visible = editing;
-              if (editing) this.fade(we.material as THREE.Material, dim ? DIM_OPACITY : 0.75, false);
+              if (editing) this.fade(we.material as THREE.Material, dim ? blockDim : 0.75, false);
             }
           }
-          this.fade(child.material as THREE.Material, dim ? DIM_OPACITY : 1);
+          this.fade(child.material as THREE.Material, dim ? blockDim : 1);
           child.castShadow = !dim && child.scale.y > 0.1;
         }
       });
@@ -640,7 +661,7 @@ export class MapView {
         w.visible = !hideWalls && !(owner && store.isHiddenInEditor(owner));
         const fullH = (w.userData.wallHeight as number) ?? 3;
         w.scale.y = cutaway ? Math.min(fullH, WALL_CUTAWAY_HEIGHT) : fullH;
-        this.fade(w.material as THREE.Material, dim ? DIM_OPACITY : 1);
+        this.fade(w.material as THREE.Material, dim ? blockDim : 1);
         w.castShadow = !dim && w.scale.y > 0.1;
       });
     }
@@ -658,7 +679,8 @@ export class MapView {
       // Visitors don't need the names of other screens; their own shows as "You are here".
       const otherScreen = !editing && b?.type === 'kiosk' && !keep;
       const faded = !!b && this.isUnfocused(b.floorId) && !keep;
-      label.visible = !!b && !store.isHiddenInEditor(b) && !routeDim && !offRoute && !otherScreen && !faded && !!store.floor(b.floorId)?.visible && (byMode || keep);
+      const far = editing && !!b && this.editFade(b.floorId) === 'far' && !keep;
+      label.visible = !!b && !store.isHiddenInEditor(b) && !routeDim && !offRoute && !otherScreen && !faded && !far && !!store.floor(b.floorId)?.visible && (byMode || keep);
     }
     this.links.children.forEach((line) => {
       const [a, b] = line.userData.floors as string[];

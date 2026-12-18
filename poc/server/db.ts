@@ -101,6 +101,10 @@ if (!(db.prepare('PRAGMA table_info(blocks)').all() as { name: string }[]).some(
 if (!(db.prepare('PRAGMA table_info(maps)').all() as { name: string }[]).some((c) => c.name === 'doc')) {
   db.exec('ALTER TABLE maps ADD COLUMN doc TEXT');
 }
+// Migration: archived maps (kept 30 days before permanent deletion).
+if (!(db.prepare('PRAGMA table_info(maps)').all() as { name: string }[]).some((c) => c.name === 'archived_at')) {
+  db.exec('ALTER TABLE maps ADD COLUMN archived_at TEXT');
+}
 
 function tx<T>(fn: () => T): T {
   db.exec('BEGIN');
@@ -115,8 +119,9 @@ function tx<T>(fn: () => T): T {
 }
 
 export function listMaps(): MapSummary[] {
+  purgeArchived();
   return db
-    .prepare('SELECT id, name, updated_at AS updatedAt FROM maps ORDER BY updated_at DESC')
+    .prepare('SELECT id, name, updated_at AS updatedAt, archived_at AS archivedAt FROM maps ORDER BY updated_at DESC')
     .all() as unknown as MapSummary[];
 }
 
@@ -254,6 +259,35 @@ export function deleteMap(id: string): boolean {
   return db.prepare('DELETE FROM maps WHERE id = ?').run(id).changes > 0;
 }
 
+export function archiveMap(id: string, archived: boolean): boolean {
+  return (
+    db
+      .prepare('UPDATE maps SET archived_at = ? WHERE id = ?')
+      .run(archived ? new Date().toISOString() : null, id).changes > 0
+  );
+}
+
+/** Deletes maps archived more than 30 days ago, using deleteMap so related rows cascade. */
+export function purgeArchived(): number {
+  const cutoff = new Date(Date.now() - 30 * 864e5).toISOString();
+  return tx(() => {
+    const ids = db
+      .prepare('SELECT id FROM maps WHERE archived_at IS NOT NULL AND archived_at < ?')
+      .all(cutoff) as { id: string }[];
+    return ids.filter((r) => deleteMap(r.id)).length;
+  });
+}
+
+/** Deletes every archived map now, using deleteMap so related rows cascade. */
+export function deleteArchived(): number {
+  return tx(() => {
+    const ids = db
+      .prepare('SELECT id FROM maps WHERE archived_at IS NOT NULL')
+      .all() as { id: string }[];
+    return ids.filter((r) => deleteMap(r.id)).length;
+  });
+}
+
 // ── Publishing ─────────────────────────────────────────────
 /** Error with an HTTP status, for the API layer. */
 export class HttpError extends Error {
@@ -330,6 +364,7 @@ export function getPublished(publishId: string): MapData | null {
   return row ? { ...JSON.parse(row.data), updatedAt: row.published_at } : null;
 }
 
+purgeArchived();
 if (listMaps().length === 0) demoMaps().forEach((m) => saveMap(m));
 
 // ── Images ─────────────────────────────────────────────────

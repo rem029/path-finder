@@ -73,6 +73,17 @@ app.get('/public/:publishId', (c) => {
   return map ? c.json(map) : c.json({ error: 'This map is not published' }, 404);
 });
 
+app.post('/maps/:id/archive', (c) =>
+  repo.archiveMap(c.req.param('id'), true) ? c.body(null, 204) : c.json({ error: 'Map not found' }, 404),
+);
+
+app.delete('/maps/:id/archive', (c) =>
+  repo.archiveMap(c.req.param('id'), false) ? c.body(null, 204) : c.json({ error: 'Map not found' }, 404),
+);
+
+// Registered before /maps/:id so ':id' does not swallow 'archived'.
+app.delete('/maps/archived', (c) => c.json({ deleted: repo.deleteArchived() }));
+
 app.delete('/maps/:id', (c) =>
   repo.deleteMap(c.req.param('id')) ? c.body(null, 204) : c.json({ error: 'Map not found' }, 404),
 );

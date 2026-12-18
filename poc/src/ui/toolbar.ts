@@ -1,7 +1,7 @@
 import { api } from '../core/api.ts';
 import { findProblems } from '../core/checks.ts';
 import { store, type Tool } from '../core/store.ts';
-import type { MapSummary, PublishInfo, VisitorCamera, VisitorSettings } from '../core/types.ts';
+import type { PublishInfo, VisitorCamera, VisitorSettings } from '../core/types.ts';
 import { visitorUrl } from '../core/types.ts';
 import { slugMap, slugify } from '../core/slug.ts';
 import type { Viewport } from '../scene/viewport.ts';
@@ -23,9 +23,8 @@ function ago(sqlite: string) {
 export class Toolbar {
   private el: HTMLElement;
   private vp: Viewport;
-  private loadMap: (id: string) => Promise<void>;
+  private openMaps: () => void;
   private onShowProblems?: () => void;
-  private maps: MapSummary[] = [];
   private toolBtns = new Map<Tool, HTMLButtonElement>();
   private snapBtn!: HTMLButtonElement;
   private playBtn!: HTMLButtonElement;
@@ -33,7 +32,6 @@ export class Toolbar {
   private redoBtn!: HTMLButtonElement;
   private status!: HTMLElement;
   private mapBtn!: HTMLButtonElement;
-  private mapMenu!: HTMLElement;
   private viewMenu!: HTMLElement;
   private publishMenu!: HTMLElement;
   private publishBtn!: HTMLButtonElement;
@@ -43,10 +41,10 @@ export class Toolbar {
   /** Visitor view settings changed since the last publish (the server only sees it after the autosave). */
   private viewsChanged = false;
 
-  constructor(el: HTMLElement, vp: Viewport, loadMap: (id: string) => Promise<void>, onShowProblems?: () => void) {
+  constructor(el: HTMLElement, vp: Viewport, openMaps: () => void, onShowProblems?: () => void) {
     this.el = el;
     this.vp = vp;
-    this.loadMap = loadMap;
+    this.openMaps = openMaps;
     this.onShowProblems = onShowProblems;
     if (store.readOnly) {
       this.buildVisitor();
@@ -60,18 +58,17 @@ export class Toolbar {
     store.on('save', () => this.syncStatus());
     store.on('map', () => (this.mapBtn.querySelector('.map-btn__name')!.textContent = store.map?.name || 'Untitled map'));
     document.addEventListener('pointerdown', (e) => {
-      for (const menu of [this.mapMenu, this.viewMenu, this.publishMenu]) {
+      for (const menu of [this.viewMenu, this.publishMenu]) {
         if (!menu.hidden && !menu.parentElement!.contains(e.target as Node)) menu.hidden = true;
       }
     });
   }
 
   private build() {
-    this.mapMenu = h('div', { class: 'menu', hidden: true, role: 'menu' });
     this.mapBtn = h('button', {
-      class: 'map-btn', 'aria-haspopup': 'menu',
-      onclick: () => this.toggleMapMenu(),
-    }, icon('map'), h('span', { class: 'map-btn__name', text: 'Loading…' }), icon('down', 'icon icon--sm')) as HTMLButtonElement;
+      class: 'map-btn', type: 'button', title: 'Back to maps', 'aria-label': 'Back to maps',
+      onclick: () => this.openMaps(),
+    }, icon('grid'), h('span', { class: 'map-btn__name', text: 'Loading…' })) as HTMLButtonElement;
 
     const tool = (t: Tool, ic: Parameters<typeof icon>[0], label: string, key: string) => {
       const b = h('button', {
@@ -118,7 +115,7 @@ export class Toolbar {
       h('div', { class: 'topbar__left' },
         panelToggle('left', 'Hierarchy'),
         h('div', { class: 'brand' }, h('span', { class: 'brand__mark' }), h('span', { text: 'Wayfinder' })),
-        h('div', { class: 'menu-anchor' }, this.mapBtn, this.mapMenu),
+        this.mapBtn,
         h('div', { class: 'tool-group', role: 'toolbar', 'aria-label': 'Transform tools' },
           tool('hand', 'hand', 'Hand: pan the view', 'Q'),
           tool('move', 'move', 'Move', 'W'),
@@ -138,42 +135,6 @@ export class Toolbar {
     this.syncTools();
     this.syncHistory();
     this.syncStatus();
-  }
-
-  // ── Map menu ─────────────────────────────────────────────
-  private async toggleMapMenu() {
-    if (!this.mapMenu.hidden) return void (this.mapMenu.hidden = true);
-    this.maps = await api.listMaps().catch(() => []);
-    this.renderMapMenu();
-    this.mapMenu.hidden = false;
-  }
-
-  private renderMapMenu() {
-    const current = store.map?.id;
-    this.mapMenu.replaceChildren(
-      h('div', { class: 'menu__label', text: 'Maps' }),
-      ...this.maps.map((m) => h('button', {
-        class: `menu__item${m.id === current ? ' is-current' : ''}`, role: 'menuitem',
-        onclick: async () => { this.mapMenu.hidden = true; if (m.id !== current) await this.loadMap(m.id); },
-      }, m.id === current ? icon('check') : h('span', { class: 'icon' }), h('span', { text: m.name }))),
-      h('div', { class: 'menu__sep' }),
-      h('button', {
-        class: 'menu__item', role: 'menuitem',
-        onclick: async () => {
-          this.mapMenu.hidden = true;
-          const map = await api.createMap('Untitled map');
-          await this.loadMap(map.id);
-        },
-      }, icon('plus'), 'New map'),
-      ...(this.maps.length > 1 && current
-        ? [h('div', { class: 'menu__danger' }, confirmButton('Delete this map', 'Delete this map for good?', async () => {
-          this.mapMenu.hidden = true;
-          await api.deleteMap(current);
-          const rest = await api.listMaps();
-          await this.loadMap(rest[0].id);
-        }))]
-        : []),
-    );
   }
 
   // ── Publish ──────────────────────────────────────────────

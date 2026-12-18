@@ -8,6 +8,7 @@ import { cellTouchesFloor, floorContains } from '../src/core/shape.ts';
 
 /**
  * "Demo oasis": an oval mall wrapped around an indoor theme park, with a rooftop garden and an adjacent hotel.
+ * Two buildings, no layout level: Oasis mall (G–5F) and Palm Court Hotel beside it.
  *   G              the theme park fills the middle (two thick drop towers rise through the open middle into the 5F garden);
  *                  promenade around it; entrances, food and hotel doorway in the outer ring
  *   1F–4F          a ring of curved shops around the open middle, so the park shows through the hole
@@ -165,8 +166,9 @@ export function demoOasis(): MapData {
     holeW: 0, holeH: 0, holeX: 0, holeY: 0, ...hole,
   });
   const mallShapes = [oval(), ...RING_FLOORS.map(() => oval({ holeW: PARK.a * 2, holeH: PARK.b * 2 })), oval()];
+  const mall: Building = { id: randomUUID(), name: 'Oasis mall', x: 0, y: 0 };
   const mallFloors: Floor[] = ['G · Theme park', ...RING_FLOORS.map((f) => f.name), '5F · Residences & garden']
-    .map((name, level) => ({ id: randomUUID(), name, level, gridW: W, gridH: H, visible: true, shape: mallShapes[level] }));
+    .map((name, level) => ({ id: randomUUID(), name, level, gridW: W, gridH: H, visible: true, buildingId: mall.id, shape: mallShapes[level] }));
 
   // Palm Court Hotel: stands beside the upper-left edge of the oval; only its east doorway cells kiss the oval.
   const hotel: Building = { id: randomUUID(), name: 'Palm Court Hotel', x: -1, y: 14, turn: 0, elevation: 0 };
@@ -178,7 +180,7 @@ export function demoOasis(): MapData {
   const map: MapData = {
     id: randomUUID(), name: 'Demo oasis',
     settings: { ...DEFAULT_SETTINGS, floorHeight: 5, categories: cats },
-    buildings: [hotel],
+    buildings: [mall, hotel],
     floors, blocks,
   };
   let blurbN = 0;

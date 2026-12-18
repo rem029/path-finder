@@ -1,6 +1,6 @@
 import { FT_PER_M, getSettings, onSettings } from '../core/settings.ts';
 import { store } from '../core/store.ts';
-import { buildingOf, buildingRotation } from '../core/buildings.ts';
+import { buildingLayout, buildingOf, buildingRotation, floorElevation } from '../core/buildings.ts';
 import { entranceOutside } from '../core/pathfinder.ts';
 import type { Block, BlockGroup, BlockShape, BlockType, Direction, DoorSide } from '../core/types.ts';
 import { BLOCK_SHAPES, blockCellBounds, blockRotation, floorTrims, normalizeRotation, radiiOf, shapeOf } from '../core/blockShape.ts';
@@ -923,6 +923,7 @@ export class Inspector {
     const get = () => store.building(id)!;
     const b = get();
     const floors = store.floorsIn(id);
+    const layoutFloors = store.floorsIn(null);
     const floorText = `${floors.length} ${floors.length === 1 ? 'floor' : 'floors'}`;
     const titleEl = h('strong', { text: b.name });
     this.bound.push({ el: titleEl, refresh: () => { const cur = store.building(id); if (cur) titleEl.textContent = cur.name; } });
@@ -963,6 +964,18 @@ export class Inspector {
           numberField('Y', () => get().y, (v) => store.patchBuilding(id, { y: v }, `by:${id}`), { min: -2000, max: 2000 }))),
         rotField,
         rotControls,
+        layoutFloors.length
+          ? this.bind(selectField<string>(
+            'Stands on',
+            layoutFloors.map((f) => ({ value: f.id, label: f.name })),
+            () => buildingLayout(store.map!, get())?.id ?? '',
+            (v) => {
+              const floor = store.floor(v);
+              if (!floor) return;
+              store.patchBuilding(id, { standsOn: v, elevation: floorElevation(store.map!, floor) });
+            },
+          ))
+          : null,
         this.bind(numberField('Elevation', () => get().elevation ?? 0,
           (v) => store.patchBuilding(id, { elevation: v }, `belev:${id}`), { min: -50, max: 500, step: 0.5, unit: 'm' })),
         h('div', { class: 'field' },
@@ -995,7 +1008,7 @@ export class Inspector {
         buildings.length
           ? this.bind(selectField<string>(
             'Building',
-            [{ value: '', label: 'Site' }, ...buildings.map((b) => ({ value: b.id, label: b.name }))],
+            [{ value: '', label: 'Layout' }, ...buildings.map((b) => ({ value: b.id, label: b.name }))],
             () => get().buildingId ?? '',
             (v) => store.setFloorBuilding(id, v || null),
           ))

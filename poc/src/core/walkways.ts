@@ -8,7 +8,7 @@ import type { Block, Floor, MapData } from './types.ts';
 import { TYPE_DEFAULTS } from './types.ts';
 import { cellTouchesFloor } from './shape.ts';
 import { blockCellBounds, blockCellFull, blockRotation, pointInPolygon, radiiOf, shapeOf, type Pt } from './blockShape.ts';
-import { buildingOf, buildingRotation, floorsIn, floorWorldRect, fromSite } from './buildings.ts';
+import { buildingLayout, buildingOf, buildingRotation, floorElevation, floorsIn, floorWorldRect, fromSite } from './buildings.ts';
 import { maskToRects } from './rects.ts';
 import { traceMask, type TracedComponent } from './trace.ts';
 
@@ -127,9 +127,14 @@ function analyzeFloor(floor: Floor, blocks: Block[], map?: MapData): FloorAnalys
     }
   }
 
-  // 2. Site floor of a map with buildings: keep every building's footprint clear.
+  // 2. Layout floor of a map with buildings: keep clear the footprint of every building that stands on
+  // this layout level or has a floor at its height (not buildings on other layout levels).
   if (map && map.buildings?.length && !buildingOf(map, floor)) {
+    const elev = floorElevation(map, floor);
     for (const bld of map.buildings) {
+      const here = buildingLayout(map, bld)?.id === floor.id ||
+        floorsIn(map, bld.id).some((bf) => Math.abs(floorElevation(map, bf) - elev) <= 0.01);
+      if (!here) continue;
       const axisAligned = buildingRotation(bld) % 90 === 0;
       for (const bf of floorsIn(map, bld.id)) {
         const r = floorWorldRect(map, bf);
