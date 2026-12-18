@@ -111,7 +111,7 @@ function placeLocal(b: Block, local: Pt[]): Pt[] {
 }
 
 /** The block's own holes (for custom shapes) in plan cells. */
-function rawHoles(b: Block): Pt[][] {
+export function rawHoles(b: Block): Pt[][] {
   if (shapeOf(b) !== 'custom' || !b.holes?.length) return [];
   return b.holes
     .filter((h) => h.length >= 3)

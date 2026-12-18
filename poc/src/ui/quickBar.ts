@@ -5,6 +5,7 @@ import { PLACE_SCALES, store, type Tool } from '../core/store.ts';
 import { isConnector, isPoint } from '../core/types.ts';
 import type { Viewport } from '../scene/viewport.ts';
 import { h, icon, toast } from './dom.ts';
+import { isMergeArmed, runMerge } from './mergeAction.ts';
 
 const GAP = 12;
 const MARGIN = 8;
@@ -171,6 +172,16 @@ export class QuickBar {
             toast(`Ungrouped ${group.name}`);
           }));
         }
+      }
+      if (ids.length >= 2) {
+        const check = store.mergeCheck(ids);
+        const mergeBtn = btn('merge', 'Merge', () => runMerge(ids, 'Click Merge again.'), {
+          disabled: !check.ok,
+          title: check.ok ? 'Merge (Ctrl+M)' : check.reason,
+        });
+        mergeBtn.dataset.merge = '';
+        if (isMergeArmed(ids)) mergeBtn.classList.add('is-armed');
+        editBtns.push(mergeBtn);
       }
       groups.push(editBtns);
 

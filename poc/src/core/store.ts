@@ -10,6 +10,7 @@ import { unreachablePlaces } from './pathfinder.ts';
 import { blockCellBounds, blockRotation, normalizeRotation, type PickableShape } from './blockShape.ts';
 import { ringShops, type RingOptions } from './ring.ts';
 import { doorwayOnWall } from './walls.ts';
+import { mergeBlocks, type MergeResult } from './merge.ts';
 
 export type Tool = 'hand' | 'move' | 'scale' | 'rotate' | 'draw' | 'place';
 export type DrawPreset = 'walledRoom' | null;
@@ -44,6 +45,8 @@ type Events = {
   clipboard: void;
   /** The Show filter changed (block types hidden in the editor). */
   view: void;
+  /** "Select several" mode changed (editor UI state). */
+  multiSelect: boolean;
 };
 
 /** Show filter: block types that can be hidden while editing, as one switch each. */
@@ -105,6 +108,9 @@ function groupTreeIds(groups: BlockGroup[], id: string): Set<string> {
   }
   return ids;
 }
+
+const MERGE_PLURAL: Partial<Record<BlockType, string>> = { room: 'rooms', walkway: 'walkways', obstacle: 'obstacles' };
+export const mergePlural = (type: BlockType) => MERGE_PLURAL[type] ?? `${type}s`;
 
 /** Drops groups with no block under them (directly or through nested groups); clears parents that went. */
 function pruneGroups(m: MapData) {
@@ -232,6 +238,8 @@ class Store extends Emitter<Events> {
   rotateSnap: boolean = this.readOnly ? DEFAULT_EDITOR_SETTINGS.rotateSnap : getSettings().rotateSnap;
   /** Editor position snap (saved per browser): true = snap to centres and edges with guide lines. */
   snap: boolean = this.readOnly ? DEFAULT_EDITOR_SETTINGS.snap : getSettings().snap;
+  /** "Select several" mode for touch users (editor UI only, not saved or in undo). */
+  multiSelect = false;
 
   private undoStack: string[] = [];
   private redoStack: string[] = [];
@@ -244,6 +252,7 @@ class Store extends Emitter<Events> {
     this.undoStack = [];
     this.redoStack = [];
     this.selection = null;
+    this.setMultiSelect(false);
     this.route = null;
     const floors = this.sortedFloors();
     this.activeFloorId = floors.length ? floors[floors.length - 1].id : null;
@@ -429,6 +438,13 @@ class Store extends Emitter<Events> {
     this.emit('selection', sel);
   }
 
+  setMultiSelect(on: boolean) {
+    if (on && (this.tool === 'draw' || this.tool === 'place')) this.setTool('move');
+    if (this.multiSelect === on) return;
+    this.multiSelect = on;
+    this.emit('multiSelect', on);
+  }
+
   /** Shift/Ctrl-click: adds or removes a block (a block on another floor starts a new selection). */
   toggleSelect(id: string) {
     const b = this.block(id);
@@ -524,6 +540,7 @@ class Store extends Emitter<Events> {
       this.drawPreset = nextPreset;
     }
     this.tool = tool;
+    if (tool === 'draw' || tool === 'place') this.setMultiSelect(false);
     this.emit('tool', tool);
   }
 
@@ -531,6 +548,7 @@ class Store extends Emitter<Events> {
     if (mode === this.mode || (this.readOnly && mode === 'edit')) return;
     this.mode = mode;
     if (mode === 'play') {
+      this.setMultiSelect(false);
       this.select(null);
       if (this.tool === 'place') this.setTool('move');
     } else this.setRoute(null);
@@ -680,6 +698,40 @@ class Store extends Emitter<Events> {
     else if (this.selection?.kind === 'blocks') this.select(this.selectionFor(this.selection.ids));
   }
   deleteBlock(id: string) { this.deleteBlocks([id]); }
+
+  /** Checks whether the given blocks (default: current selection) can be merged. */
+  mergeCheck(ids = this.selectedIds()): MergeResult {
+    if (!this.map) return { ok: false, reason: 'Select two or more blocks.' };
+    return mergeBlocks(this.map, ids);
+  }
+
+  /** Confirmation question for merging the given blocks (empty when they cannot be merged). */
+  mergeQuestion(ids = this.selectedIds()): string {
+    const res = this.mergeCheck(ids);
+    if (!res.ok) return '';
+    const head = `Merge ${res.removedIds.length + 1} ${mergePlural(res.block.type)}?`;
+    if (!res.lostDetails.length) return head;
+    const names = res.lostDetails.length === 1
+      ? res.lostDetails[0]
+      : `${res.lostDetails.slice(0, -1).join(', ')} and ${res.lostDetails[res.lostDetails.length - 1]}`;
+    return `${head} ${names}'s details will be removed.`;
+  }
+
+  /** Merges the selected blocks into one undo step, keeping the first block's position and metadata. */
+  mergeSelection(): boolean {
+    const res = this.mergeCheck();
+    if (!res.ok) return false;
+    const removed = new Set(res.removedIds);
+    this.update((m) => {
+      const idx = m.blocks.findIndex((b) => b.id === res.block.id);
+      if (idx !== -1) m.blocks[idx] = res.block;
+      m.blocks = m.blocks.filter((b) => !removed.has(b.id));
+      pruneGroups(m);
+      this.snapDoorways(m, [res.block.id]);
+    });
+    this.select(this.selectionFor([res.block.id]));
+    return true;
+  }
 
   /**
    * Copies blocks one cell over on their floor. Duplicating a whole group makes a new group
