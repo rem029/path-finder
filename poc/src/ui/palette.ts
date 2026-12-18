@@ -1,5 +1,5 @@
 import { store } from '../core/store.ts';
-import type { PlaceMode, Tool } from '../core/store.ts';
+import type { DrawPreset, PlaceMode, Tool } from '../core/store.ts';
 import type { BlockType } from '../core/types.ts';
 import { BLOCK_SHAPES } from '../core/blockShape.ts';
 import type { PickableShape } from '../core/blockShape.ts';
@@ -23,17 +23,33 @@ const INFO: Record<BlockType, { name: string; tip: string }> = {
   doorway: { name: 'Doorway', tip: 'Links a building entrance or bridge to another floor.' },
 };
 
-const BLOCK_SECTIONS: { heading: string; types: BlockType[] }[] = [
-  { heading: 'Places', types: ['room', 'kiosk', 'marker'] },
-  { heading: 'Paths', types: ['walkway', 'doorway'] },
-  { heading: 'Between floors', types: ['stairs', 'escalator', 'elevator'] },
-  { heading: 'Barriers', types: ['obstacle', 'wall'] },
+const WALLED_ROOM = {
+  name: 'Room with walls',
+  tip: 'A room with walls and a door gap facing the walkway, on a thin floor. Good for shops and offices.',
+};
+
+interface BlockEntry { type: BlockType; preset: DrawPreset }
+
+const BLOCK_SECTIONS: { heading: string; items: BlockEntry[] }[] = [
+  { heading: 'Places', items: [{ type: 'room', preset: null }, { type: 'room', preset: 'walledRoom' }, { type: 'kiosk', preset: null }, { type: 'marker', preset: null }] },
+  { heading: 'Paths', items: [{ type: 'walkway', preset: null }, { type: 'doorway', preset: null }] },
+  { heading: 'Between floors', items: [{ type: 'stairs', preset: null }, { type: 'escalator', preset: null }, { type: 'elevator', preset: null }] },
+  { heading: 'Barriers', items: [{ type: 'obstacle', preset: null }, { type: 'wall', preset: null }] },
 ];
+
+const blockName = (type: BlockType, preset: DrawPreset = null) =>
+  preset === 'walledRoom' && type === 'room' ? WALLED_ROOM.name : INFO[type].name;
+
+const swatchClass = (type: BlockType, preset: DrawPreset = null) =>
+  preset === 'walledRoom' && type === 'room'
+    ? 'block-btn__swatch block-btn__swatch--room-walls'
+    : `block-btn__swatch block-btn__swatch--${type}`;
 
 const SHAPE_ICON = { rect: 'shapeRect', oval: 'shapeOval', triangle: 'shapeTriangle', hexagon: 'shapeHexagon' } as const;
 
 interface PendingDrag {
   type: BlockType;
+  preset: DrawPreset;
   pointerId: number;
   startX: number;
   startY: number;
@@ -48,7 +64,7 @@ export class Palette {
   private modeButtons = new Map<PlaceMode, HTMLButtonElement>();
   private blockToggle: HTMLButtonElement;
   private blocksMenu: HTMLElement;
-  private blockButtons = new Map<BlockType, HTMLButtonElement>();
+  private blockEntries: { el: HTMLButtonElement; type: BlockType; preset: DrawPreset }[] = [];
   private blockMenuItems: HTMLButtonElement[] = [];
   private shapeGroup: HTMLElement;
   private shapeToggle: HTMLButtonElement;
@@ -96,21 +112,23 @@ export class Palette {
       ...BLOCK_SECTIONS.map((sec) =>
         h('div', { class: 'block-menu__section', role: 'group', 'aria-label': sec.heading },
           h('div', { class: 'block-menu__heading', text: sec.heading }),
-          ...sec.types.map((t) => {
-            const key = String((BLOCK_TYPES.indexOf(t) + 1) % 10);
+          ...sec.items.map(({ type: t, preset }) => {
+            const isWalled = preset === 'walledRoom';
+            const key = isWalled ? null : String((BLOCK_TYPES.indexOf(t) + 1) % 10);
             const item = h('button', {
-              class: 'block-menu__item', type: 'button', role: 'menuitemradio', title: INFO[t].tip,
+              class: 'block-menu__item', type: 'button', role: 'menuitemradio',
+              title: isWalled ? WALLED_ROOM.tip : INFO[t].tip,
               onclick: () => {
                 if (this.suppressClick) return;
-                this.pickBlockType(t);
+                this.pickBlockType(t, preset);
               },
-              onpointerdown: (e: PointerEvent) => this.onDragStart(t, e),
+              onpointerdown: (e: PointerEvent) => this.onDragStart(t, preset, e),
             },
               h('span', { class: 'block-menu__swatch' },
-                h('span', { class: `block-btn__swatch block-btn__swatch--${t}`, style: `--c:${TYPE_DEFAULTS[t].color}` })),
-              h('span', { class: 'block-menu__name', text: INFO[t].name }),
-              h('kbd', { text: key })) as HTMLButtonElement;
-            this.blockButtons.set(t, item);
+                h('span', { class: swatchClass(t, preset), style: `--c:${TYPE_DEFAULTS[t].color}` })),
+              h('span', { class: 'block-menu__name', text: blockName(t, preset) }),
+              ...(key ? [h('kbd', { text: key })] : [])) as HTMLButtonElement;
+            this.blockEntries.push({ el: item, type: t, preset });
             this.blockMenuItems.push(item);
             return item;
           }))));
@@ -120,7 +138,7 @@ export class Palette {
         if (this.suppressClick) return;
         this.blocksMenu.hidden ? this.openBlocks() : this.closeBlocks();
       },
-      onpointerdown: (e: PointerEvent) => this.onDragStart(store.drawType, e),
+      onpointerdown: (e: PointerEvent) => this.onDragStart(store.drawType, store.drawPreset, e),
     }) as HTMLButtonElement;
 
     // 3. Shape: today's shape picker, hidden for point types.
@@ -210,13 +228,13 @@ export class Palette {
     this.sync();
   }
 
-  private pickBlockType(t: BlockType) {
+  private pickBlockType(t: BlockType, preset: DrawPreset = null) {
     if (store.placeMode === 'drag') {
-      store.setDrawType(t);
-    } else if (store.tool === 'draw' && store.drawType === t) {
+      store.setDrawType(t, preset);
+    } else if (store.tool === 'draw' && store.drawType === t && store.drawPreset === preset) {
       store.setTool('move');
     } else {
-      store.setTool('draw', t);
+      store.setTool('draw', t, preset);
     }
     this.closeBlocks(true);
   }
@@ -238,7 +256,7 @@ export class Palette {
     this.closeFloors();
     this.placeMenuAbove(this.blocksMenu, this.blockToggle);
     this.blockToggle.setAttribute('aria-expanded', 'true');
-    this.blockButtons.get(store.drawType)?.focus();
+    this.blockEntries.find((x) => x.type === store.drawType && x.preset === store.drawPreset)?.el.focus();
   }
 
   private closeBlocks(refocus = false) {
@@ -281,11 +299,11 @@ export class Palette {
   }
 
   // ── Drag to place (Drag mode) ────────────────────────────
-  private onDragStart(type: BlockType, e: PointerEvent) {
+  private onDragStart(type: BlockType, preset: DrawPreset, e: PointerEvent) {
     if (store.mode !== 'edit' || store.placeMode !== 'drag') return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     this.cancelDrag();
-    this.drag = { type, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, active: false };
+    this.drag = { type, preset, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, active: false };
     window.addEventListener('pointermove', this.onDragMove);
     window.addEventListener('pointerup', this.onDragUp);
     window.addEventListener('pointercancel', this.onDragCancel);
@@ -303,13 +321,13 @@ export class Palette {
       this.closeBlocks();
       this.closeShapes();
       this.closeFloors();
-      store.setDrawType(d.type);
+      store.setDrawType(d.type, d.preset);
       // Capture on the always-visible Blocks button so hiding the menu never drops capture.
       try { this.blockToggle.setPointerCapture(e.pointerId); } catch { /* ignore */ }
       document.body.classList.add('is-dragging-block');
       this.dragPill.replaceChildren(
-        h('span', { class: `block-btn__swatch block-btn__swatch--${d.type}`, style: `--c:${TYPE_DEFAULTS[d.type].color}` }),
-        h('span', { text: INFO[d.type].name }),
+        h('span', { class: swatchClass(d.type, d.preset), style: `--c:${TYPE_DEFAULTS[d.type].color}` }),
+        h('span', { text: blockName(d.type, d.preset) }),
       );
       this.dragPill.hidden = false;
     }
@@ -393,26 +411,28 @@ export class Palette {
     this.syncMode();
 
     const curType = store.drawType;
+    const curPreset = store.drawPreset;
+    const curName = blockName(curType, curPreset);
     this.blockToggle.replaceChildren(
       h('span', { class: 'block-pick__swatch' },
-        h('span', { class: `block-btn__swatch block-btn__swatch--${curType}`, style: `--c:${TYPE_DEFAULTS[curType].color}` })),
-      h('span', { class: 'block-pick__name', text: INFO[curType].name }),
+        h('span', { class: swatchClass(curType, curPreset), style: `--c:${TYPE_DEFAULTS[curType].color}` })),
+      h('span', { class: 'block-pick__name', text: curName }),
       icon('up', 'icon block-pick__chev'),
     );
     this.blockToggle.classList.toggle('is-active', drawing);
     this.blockToggle.classList.toggle('is-draggable', dragMode);
     this.blockToggle.title = dragMode
-      ? `${INFO[curType].name}: drag onto the floor, or click to pick another block`
-      : `${INFO[curType].name}: click to choose a block type`;
-    this.blockToggle.setAttribute('aria-label', `Block: ${INFO[curType].name}`);
+      ? `${curName}: drag onto the floor, or click to pick another block`
+      : `${curName}: click to choose a block type`;
+    this.blockToggle.setAttribute('aria-label', `Block: ${curName}`);
 
     this.blocksMenu.classList.toggle('is-draggable', dragMode);
-    this.blockButtons.forEach((b, t) => {
-      const active = store.drawType === t;
-      b.classList.toggle('is-active', active);
-      b.classList.toggle('is-drawing', drawing && active);
-      b.setAttribute('aria-checked', String(active));
-    });
+    for (const { el, type, preset } of this.blockEntries) {
+      const active = store.drawType === type && store.drawPreset === preset;
+      el.classList.toggle('is-active', active);
+      el.classList.toggle('is-drawing', drawing && active);
+      el.setAttribute('aria-checked', String(active));
+    }
 
     this.toolButtons.forEach((b, t) => b.classList.toggle('is-active', store.mode === 'edit' && store.tool === t));
 
@@ -449,8 +469,8 @@ export class Palette {
       content = keys('Click a room to set the start, then another for the destination · ', ['Ctrl P'], ' stop');
     } else if (drawing) {
       content = isPoint(curType)
-        ? keys(`Click a walkway to place a ${INFO[curType].name.toLowerCase()} · `, ['Esc'], ' stop')
-        : keys(`Drag on ${floor?.name ?? 'the floor'} to draw a ${INFO[curType].name.toLowerCase()} · `, ['Esc'], ' stop drawing');
+        ? keys(`Click a walkway to place a ${curName.toLowerCase()} · `, ['Esc'], ' stop')
+        : keys(`Drag on ${floor?.name ?? 'the floor'} to draw a ${curName.toLowerCase()} · `, ['Esc'], ' stop drawing');
     } else if (draggingHint) {
       content = keys(`Drag a block from the bar onto ${floor?.name ?? 'the floor'}`);
     } else {

@@ -1,6 +1,6 @@
 # 06 · Builder mode: pick, hover, place; warnings that a place can't be reached; your settings
 
-Status: Planned (asked 2026-12-18). Not started; plan 05 comes first. Open questions below need answers before step 1.
+Status: Planned (asked 2026-12-18). Not started; plan 05 is done. Open questions below need answers before step 1.
 
 ## Goal
 
@@ -24,6 +24,11 @@ through, and you get a place for your own settings.
      "Can't reach 2F: add stairs, an escalator or a lift".
    - Places no route can reach (today Tidy already finds these on one floor).
 5. **Your settings.** A settings panel for the person using the editor (not the map), saved in this browser.
+6. **A walking person on the route** (asked 2026-12-18). In Play and on the visitor page, a simple figure
+   walks the route instead of today's walker dot: a capsule body with a round head, in the route colour.
+   It walks at a steady pace, faces the way it goes, rides stairs, escalators and lifts to the next floor,
+   and waits a moment at the end before starting again. Not realistic on purpose. Reduced motion: it
+   stands at the start, no loop.
 
 ## How it fits the model
 
@@ -63,7 +68,9 @@ Each step ships on its own and keeps every demo working.
 5. **Warnings** (`checks.ts`): no way into a walled building floor, floors with no stairs / escalator /
    lift between them, unreachable places. Badge and list.
 6. **Settings panel**.
-7. **Wrap-up**: a demo map built only with Place, `result.md`.
+7. **Walking person** (`routeView.ts`): capsule + sphere head replacing the walker dot, facing along the
+   path, changing floors with the route; check on a phone (frame rate) and with reduced motion.
+8. **Wrap-up**: a demo map built only with Place, `result.md`.
 
 ## Open questions
 
@@ -78,3 +85,5 @@ Each step ships on its own and keeps every demo working.
    mean settings for the whole map (name, cell size, floor height), which today live in the inspector?
 5. **Settings per person or per browser?** The editor has no login yet, so per browser is the simple
    choice. Per person needs accounts first (a separate plan).
+6. **Walking person**: how fast should it walk (real walking pace, about 1.4 m/s, or faster so long routes
+   don't drag)? Should it also show in the editor's Play, or only on the visitor page?

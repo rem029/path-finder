@@ -11,6 +11,7 @@ import { ringShops, type RingOptions } from './ring.ts';
 import { doorwayOnWall } from './walls.ts';
 
 export type Tool = 'hand' | 'move' | 'scale' | 'rotate' | 'draw';
+export type DrawPreset = 'walledRoom' | null;
 export type PlaceMode = 'draw' | 'drag';
 export type Mode = 'edit' | 'play';
 export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error';
@@ -212,6 +213,8 @@ class Store extends Emitter<Events> {
   selection: Selection = null;
   tool: Tool = 'move';
   drawType: BlockType = 'room';
+  /** Add-block menu preset applied on top of drawType. */
+  drawPreset: DrawPreset = null;
   /** Outline given to newly drawn blocks. */
   drawShape: PickableShape = 'rect';
   /** How the bottom bar places blocks: draw a box on the floor, or drag from the bar. */
@@ -468,9 +471,11 @@ class Store extends Emitter<Events> {
     this.emit('tool', this.tool);
   }
 
-  setDrawType(type: BlockType) {
-    if (this.drawType === type) return;
+  setDrawType(type: BlockType, preset: DrawPreset = null) {
+    const nextPreset = type === 'room' ? preset : null;
+    if (this.drawType === type && this.drawPreset === nextPreset) return;
     this.drawType = type;
+    this.drawPreset = nextPreset;
     this.emit('tool', this.tool);
   }
 
@@ -482,8 +487,11 @@ class Store extends Emitter<Events> {
     this.emit('tool', this.tool);
   }
 
-  setTool(tool: Tool, drawType?: BlockType) {
-    if (drawType) this.drawType = drawType;
+  setTool(tool: Tool, drawType?: BlockType, drawPreset: DrawPreset = null) {
+    if (drawType) {
+      this.drawType = drawType;
+      this.drawPreset = drawType === 'room' ? drawPreset : null;
+    }
     this.tool = tool;
     this.emit('tool', tool);
   }
@@ -562,12 +570,14 @@ class Store extends Emitter<Events> {
 
   addBlock(type: BlockType, floorId: string, x: number, y: number, w: number, h: number): Block {
     const d = TYPE_DEFAULTS[type];
+    const walledRoom = type === 'room' && this.drawPreset === 'walledRoom';
     const count = this.map!.blocks.filter((b) => b.type === type).length + 1;
     const block: Block = {
       id: uid(), floorId, type, x, y, w, h,
-      height: d.height, color: d.color,
+      height: walledRoom ? 0.1 : d.height, color: d.color,
       label: type === 'walkway' ? '' : `${d.label} ${count}`,
       linkId: null, direction: 'both',
+      ...(walledRoom ? { walls: true } : {}),
       ...(this.drawShape !== 'rect' && !isPoint(type) ? { shape: this.drawShape } : {}),
     };
     if (this.hiddenTypes.has(type)) {
