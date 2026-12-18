@@ -82,13 +82,17 @@ export class QuickBar {
       if (!ids.length) { this.deactivate(); return; }
       const single = sel.kind === 'block' ? store.block(sel.id) : null;
 
-      // Tools: Move, Scale and Rotate (a single point block, like a marker, only moves).
+      // Tools: Move, Scale and Rotate (a single point block, like a marker, only moves;
+      // a single doorway on a building floor hugs its wall and cannot be freely rotated).
       const point = !!single && isPoint(single.type);
+      const singleFloor = single ? store.floor(single.floorId) : null;
+      const buildingDoor = !!single && single.type === 'doorway' && !!singleFloor && !!buildingOf(store.map, singleFloor);
+      const canRotate = !point && !buildingDoor;
       const tools: HTMLElement[] = [toolBtn('move', 'move', 'Move')];
       if (single && !point) tools.push(toolBtn('scale', 'scale', 'Scale'));
-      if (!point) tools.push(toolBtn('rotate', 'rotate', 'Rotate'));
+      if (canRotate) tools.push(toolBtn('rotate', 'rotate', 'Rotate'));
       groups.push(tools);
-      if (store.tool === 'rotate' && !point) groups.push([snapBtn()]);
+      if (store.tool === 'rotate' && canRotate) groups.push([snapBtn()]);
 
       // Duplicate / Group / Ungroup.
       const editBtns: HTMLElement[] = [

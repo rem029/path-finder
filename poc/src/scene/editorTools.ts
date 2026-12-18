@@ -132,7 +132,10 @@ export class EditorTools {
       const blocks = ids.map((id) => store.block(id)).filter((b): b is Block => !!b);
       const floor = blocks.length ? this.view.floors.get(blocks[0].floorId) : null;
       const sameFloor = blocks.every((b) => b.floorId === blocks[0].floorId);
-      const canTurn = blocks.length > 0 && sameFloor && !!floor && (blocks.length > 1 || !isPoint(blocks[0].type));
+      const blockFloor = blocks.length ? store.floor(blocks[0].floorId) : null;
+      const onBuilding = !!(blockFloor && store.map && buildingOf(store.map, blockFloor));
+      const noTurn = (b: Block) => isPoint(b.type) || (b.type === 'doorway' && onBuilding);
+      const canTurn = blocks.length > 0 && sameFloor && !!floor && (blocks.length > 1 || !noTurn(blocks[0]));
       const bld = !blocks.length ? this.selectedBuilding() : null;
       if (canTurn) {
         let cx: number, cz: number;
@@ -617,6 +620,8 @@ export class EditorTools {
       const rad = (t.angle * Math.PI) / 180;
       const cos = Math.cos(rad), sin = Math.sin(rad);
       const single = blocks.length === 1;
+      const onBuilding = !!(store.map && buildingOf(store.map, floor));
+      const noTurn = (b: Block) => isPoint(b.type) || (b.type === 'doorway' && onBuilding);
       const next = new Map<string, Partial<Block>>();
       for (const b of blocks) {
         let x = b.x, y = b.y;
@@ -626,7 +631,7 @@ export class EditorTools {
           x = Math.round(t.cx + dx * cos - dy * sin - b.w / 2);
           y = Math.round(t.cz + dx * sin + dy * cos - b.h / 2);
         }
-        if (isPoint(b.type)) next.set(b.id, { x, y });
+        if (noTurn(b)) next.set(b.id, { x, y });
         else {
           const rot = normalizeRotation(blockRotation(b) + t.angle);
           next.set(b.id, { x, y, rotation: rot || undefined });
@@ -647,7 +652,7 @@ export class EditorTools {
 
       const changed = blocks.some((b) => {
         const p = next.get(b.id)!;
-        return p.x !== b.x || p.y !== b.y || (!isPoint(b.type) && (p.rotation ?? 0) !== blockRotation(b));
+        return p.x !== b.x || p.y !== b.y || (!noTurn(b) && (p.rotation ?? 0) !== blockRotation(b));
       });
       if (!changed) { resetPreview(); return; }
       store.patchBlocks(blocks.map((b) => b.id), (b) => next.get(b.id)!);

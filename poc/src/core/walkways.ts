@@ -113,14 +113,17 @@ function analyzeFloor(floor: Floor, blocks: Block[], map?: MapData): FloorAnalys
   // Kept-clear cells: treated like covered cells (trimmed out of walkways, not filled as gaps).
   const baseClear = makeGrid(W, H);
   // 1. Floor edge: a 1-cell bare strip along the outer edge (and around floor holes).
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      if (!touches[y][x]) continue;
-      if (
-        x === 0 || y === 0 || x === W - 1 || y === H - 1 ||
-        !touches[y][x - 1] || !touches[y][x + 1] || !touches[y - 1][x] || !touches[y + 1][x]
-      ) {
-        baseClear[y][x] = true;
+  // Walled floors skip this so the walkway goes right up to the walls.
+  if (!floor.walls) {
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (!touches[y][x]) continue;
+        if (
+          x === 0 || y === 0 || x === W - 1 || y === H - 1 ||
+          !touches[y][x - 1] || !touches[y][x + 1] || !touches[y - 1][x] || !touches[y + 1][x]
+        ) {
+          baseClear[y][x] = true;
+        }
       }
     }
   }

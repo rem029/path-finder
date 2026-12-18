@@ -1,9 +1,9 @@
 import { isConnector, isStartPoint, visitorRole } from './types.ts';
 import type { Block, BlockType, Floor, MapData } from './types.ts';
-import { blockSiteRect, buildingOf, floorPlacement, rotTrig, toSite } from './buildings.ts';
-import { floorContains } from './shape.ts';
+import { blockSiteRect, buildingOf, floorCoversSitePoint, floorElevation, floorPlacement, fromSite, rotTrig, toSite } from './buildings.ts';
+import { floorContains, shapeContains } from './shape.ts';
 import { blockCellBounds, blockCellTest, blockCellTouch, isPlainBox, trimsTo } from './blockShape.ts';
-import { roomDoor } from './walls.ts';
+import { closestOnSegment, floorOutlineSegments, roomDoor } from './walls.ts';
 
 export interface RouteOptions {
   avoidStairs: boolean;
@@ -182,9 +182,141 @@ class Heap {
   }
 }
 
+/** True when doorway `d` touches its floor's outer edge (or smooth outline / hole). */
+function touchesFloorOutline(floor: Floor, d: Block): boolean {
+  const { x0, y0, x1, y1 } = blockCellBounds(d);
+  if (!floor.shape || floor.shape.kind === 'grid') {
+    return x0 <= 0 || y0 <= 0 || x1 >= floor.gridW || y1 >= floor.gridH;
+  }
+  if (x0 <= 0 || y0 <= 0 || x1 >= floor.gridW || y1 >= floor.gridH) return true;
+  const s = floor.shape;
+  const e = 0.02;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      if (
+        !shapeContains(s, x - e, y - e) ||
+        !shapeContains(s, x + 1 + e, y - e) ||
+        !shapeContains(s, x - e, y + 1 + e) ||
+        !shapeContains(s, x + 1 + e, y + 1 + e)
+      ) return true;
+    }
+  }
+  return false;
+}
+
+/** Doorway's centre pushed outward by (half its thickness + 0.5 cell) across the nearest outline edge, in local floor cells. */
+function entranceOutsidePoint(floor: Floor, d: Block): { x: number; y: number } {
+  const cx = d.x + d.w / 2;
+  const cy = d.y + d.h / 2;
+  const { x0, y0, x1, y1 } = blockCellBounds(d);
+  const hw = (x1 - x0) / 2;
+  const hh = (y1 - y0) / 2;
+
+  if (!floor.shape || floor.shape.kind === 'grid') {
+    const sides: [number, number, number, number][] = [
+      [Math.abs(cy), 0, -1, hh],
+      [Math.abs(floor.gridH - cy), 0, 1, hh],
+      [Math.abs(cx), -1, 0, hw],
+      [Math.abs(floor.gridW - cx), 1, 0, hw],
+    ];
+    let best = sides[0];
+    for (let i = 1; i < sides.length; i++) if (sides[i][0] < best[0]) best = sides[i];
+    const push = best[3] + 0.5;
+    return { x: cx + best[1] * push, y: cy + best[2] * push };
+  }
+
+  const segs = floorOutlineSegments(floor);
+  if (!segs.length) return { x: cx, y: cy };
+  let bestSeg = segs[0];
+  let bestPt = closestOnSegment(cx, cy, bestSeg);
+  for (let i = 1; i < segs.length; i++) {
+    const c = closestOnSegment(cx, cy, segs[i]);
+    if (c.dist2 < bestPt.dist2) { bestPt = c; bestSeg = segs[i]; }
+  }
+  const dx = bestSeg[2] - bestSeg[0];
+  const dy = bestSeg[3] - bestSeg[1];
+  const len = Math.hypot(dx, dy) || 1;
+  let nx = dy / len;
+  let ny = -dx / len;
+  const s = floor.shape;
+  const inPos = shapeContains(s, bestPt.x + nx * 0.05, bestPt.y + ny * 0.05);
+  const inNeg = shapeContains(s, bestPt.x - nx * 0.05, bestPt.y - ny * 0.05);
+  if (inPos && !inNeg) { nx = -nx; ny = -ny; }
+  else if (inPos === inNeg && (bestPt.x - s.cx) * nx + (bestPt.y - s.cy) * ny < 0) { nx = -nx; ny = -ny; }
+  const half = Math.abs(nx) * hw + Math.abs(ny) * hh;
+  const push = half + 0.5;
+  return { x: cx + nx * push, y: cy + ny * push };
+}
+
+/** Finds the outside floor and site landing point for an unlinked building doorway on its floor's outline. */
+function resolveEntrance(map: MapData, d: Block): { outside: Floor; sitePt: { x: number; y: number } } | null {
+  if (d.type !== 'doorway' || d.linkId) return null;
+  const floor = map.floors.find((f) => f.id === d.floorId);
+  const bld = floor ? buildingOf(map, floor) : undefined;
+  if (!floor || !bld) return null;
+  if (!touchesFloorOutline(floor, d)) return null;
+
+  const localOut = entranceOutsidePoint(floor, d);
+  const sitePt = toSite(map, floor, localOut.x, localOut.y);
+  const elev = floorElevation(map, floor);
+
+  let outside: Floor | null = null;
+  let bestDiff = Infinity;
+  for (const f of map.floors) {
+    if ((buildingOf(map, f)?.id ?? null) === bld.id) continue;
+    const diff = Math.abs(floorElevation(map, f) - elev);
+    if (diff > 0.5 || diff >= bestDiff) continue;
+    if (!floorCoversSitePoint(map, f, sitePt.x, sitePt.y)) continue;
+    bestDiff = diff;
+    outside = f;
+  }
+  return outside ? { outside, sitePt } : null;
+}
+
+/** For an unlinked doorway on a building floor's outline, returns the same-height floor outside it (or null). */
+export function entranceOutside(map: MapData, d: Block): Floor | null {
+  return resolveEntrance(map, d)?.outside ?? null;
+}
+
+/**
+ * Returns a new block list where unlinked open doorways on a building floor's outline are paired
+ * with a phantom doorway on the same-height floor outside (never mutates `map` or `blocks`).
+ */
+export function withEntrances(map: MapData, blocks: Block[]): Block[] {
+  const out: Block[] = [];
+  const phantoms: Block[] = [];
+  for (const b of blocks) {
+    if (b.type === 'doorway' && !b.linkId && !b.closed) {
+      const hit = resolveEntrance(map, b);
+      if (hit) {
+        const { outside, sitePt } = hit;
+        const p = fromSite(map, outside, sitePt.x, sitePt.y);
+        const px = Math.max(0, Math.min(outside.gridW - 1, Math.floor(p.x)));
+        const py = Math.max(0, Math.min(outside.gridH - 1, Math.floor(p.y)));
+        const linkId = `entrance:${b.id}`;
+        out.push({ ...b, linkId });
+        phantoms.push({
+          ...b,
+          id: `${b.id}:outside`,
+          floorId: outside.id,
+          x: px,
+          y: py,
+          w: 1,
+          h: 1,
+          rotation: undefined,
+          linkId,
+        });
+        continue;
+      }
+    }
+    out.push(b);
+  }
+  return phantoms.length ? [...out, ...phantoms] : out;
+}
+
 /** A* over every floor's grid, with links through stairs, escalators, elevators and doorways. */
 export function findRoute(map: MapData, fromId: string, toId: string, opts: RouteOptions): RouteResult {
-  const blocks = map.blocks;
+  const blocks = withEntrances(map, map.blocks);
   const from = blocks.find((b) => b.id === fromId);
   const to = blocks.find((b) => b.id === toId);
   const fail = (reason: string): RouteResult => ({
@@ -367,8 +499,8 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
       const src = blocks[ci - 1];
       for (const link of links.get(ci - 1) ?? []) {
         const t = link.target, tg = link.targetGrid;
-        const tx = t.x + Math.min(cx - src.x, t.w - 1);
-        const ty = t.y + Math.min(cy - src.y, t.h - 1);
+        const tx = t.x + Math.max(0, Math.min(cx - src.x, t.w - 1));
+        const ty = t.y + Math.max(0, Math.min(cy - src.y, t.h - 1));
         if (tx < 0 || ty < 0 || tx >= tg.floor.gridW || ty >= tg.floor.gridH) continue;
         const ti = ty * tg.floor.gridW + tx;
         if (tg.walkable[ti]) relax(tg.offset + ti, link.cost, tg, tx, ty);
@@ -381,7 +513,7 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
     if (startContainer !== destContainer) {
       const linkCounts = new Map<string, number>();
       for (const b of blocks) if (b.linkId) linkCounts.set(b.linkId, (linkCounts.get(b.linkId) ?? 0) + 1);
-      const unlinked = blocks.filter((b) => b.type === 'doorway' && (!b.linkId || (linkCounts.get(b.linkId) ?? 0) < 2));
+      const unlinked = blocks.filter((b) => b.type === 'doorway' && !b.closed && (!b.linkId || (linkCounts.get(b.linkId) ?? 0) < 2));
       if (unlinked.length) {
         const door = unlinked.find((b) => {
           const g = grids.get(b.floorId);
@@ -467,7 +599,7 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
     steps.push({
       kind: 'connector', type: conn?.type ?? 'stairs',
       label: conn?.label || fallbackLabel || 'Connector',
-      blockId: conn?.id ?? '', fromFloorId: a.floorId, toFloorId: b.floorId,
+      blockId: conn?.id.replace(/:outside$/, '') ?? '', fromFloorId: a.floorId, toFloorId: b.floorId,
       up: isDoorway ? false : gb.floor.level > ga.floor.level,
       ...(conn?.notice ? { notice: conn.notice } : {}),
     });
@@ -508,11 +640,12 @@ function simplify(points: RoutePoint[]): RoutePoint[] {
  * those, from the largest walkway area). Uses the same walkable grid and moves as the route finder.
  */
 export function unreachablePlaces(map: MapData, floorId: string): Block[] {
-  const { grids } = buildGrids(map, map.blocks);
+  const blocks = withEntrances(map, map.blocks);
+  const { grids } = buildGrids(map, blocks);
   const g = grids.get(floorId);
   if (!g) return [];
   const { gridW, gridH } = g.floor;
-  const onFloor = map.blocks.filter((b) => b.floorId === floorId);
+  const onFloor = blocks.filter((b) => b.floorId === floorId);
   const local = (cells: number[]) => cells.map((c) => c - g.offset);
 
   // Flood fill with the route finder's 8-way moves (no corner cutting). Returns the area id of each cell.

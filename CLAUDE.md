@@ -92,7 +92,8 @@ part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host cont
 ## Demos (published)
 `/v/demo-office`, `/v/demo-mall`, `/v/demo-theme-park`, `/v/demo-oasis`, `/v/demo-food-hall` (plan 01: groups),
 `/v/demo-souq` (plan 02: details on every block), `/v/demo-build-helpers` (plan 04: tidy walkways, Show menu),
-`/v/demo-riverside-campus` (plan 03: buildings, walls, lifts, entrances and a skybridge).
+`/v/demo-riverside-campus` (plan 03: buildings, walls, lifts, entrances and a skybridge),
+`/v/demo-crescent-lane` (plan 05: shops turned along a curved lane, a building turned 25° with one entrance doorway).
 
 ## Next
 Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (done) → 05 place and turn blocks (in progress) → 06 builder mode (planned, open questions).

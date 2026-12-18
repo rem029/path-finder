@@ -269,27 +269,92 @@ export function roomWallSegments(room: Block, door: RoomDoor | null, floor?: Flo
   return segs;
 }
 
-/**
- * Wall segments along a floor's outline (grid rectangle, or smooth shape including any hole),
- * with gaps cut where doorways on that floor overlap the outline.
- */
-export function floorWallSegments(floor: Floor, blocksOnFloor: Block[] = []): WallSegment[] {
-  let segs: WallSegment[];
+/** Floor outline segments: grid rectangle, or smooth shape outer loop + optional hole. */
+export function floorOutlineSegments(floor: Floor): WallSegment[] {
   if (!floor.shape || floor.shape.kind === 'grid') {
-    segs = [
+    return [
       [0, 0, floor.gridW, 0],
       [floor.gridW, 0, floor.gridW, floor.gridH],
       [floor.gridW, floor.gridH, 0, floor.gridH],
       [0, floor.gridH, 0, 0],
     ];
-  } else {
-    const { outer, hole } = shapeOutline(floor.shape);
-    segs = [...loopSegments(outer), ...(hole ? loopSegments(hole) : [])];
   }
+  const { outer, hole } = shapeOutline(floor.shape);
+  return [...loopSegments(outer), ...(hole ? loopSegments(hole) : [])];
+}
+
+/** Closest point on segment [ax, ay, bx, by] to (px, py), plus squared distance. */
+export function closestOnSegment(px: number, py: number, [ax, ay, bx, by]: WallSegment): { x: number; y: number; dist2: number } {
+  const dx = bx - ax, dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+  const x = ax + dx * t;
+  const y = ay + dy * t;
+  return { x, y, dist2: (px - x) ** 2 + (py - y) ** 2 };
+}
+
+/**
+ * Wall segments along a floor's outline (grid rectangle, or smooth shape including any hole),
+ * with gaps cut where doorways on that floor overlap the outline.
+ */
+export function floorWallSegments(floor: Floor, blocksOnFloor: Block[] = []): WallSegment[] {
+  let segs = floorOutlineSegments(floor);
   for (const b of blocksOnFloor) {
     if (b.floorId !== floor.id || b.type !== 'doorway') continue;
     const { x0, y0, x1, y1 } = blockCellBounds(b);
     segs = segs.flatMap((s) => subtractBox(s, x0 - EPS, y0 - EPS, x1 + EPS, y1 + EPS));
   }
   return segs;
+}
+
+/**
+ * Snaps a doorway on a building floor onto the nearest point of the floor's wall/outline:
+ * grid floors → nearest side to its centre, lying along that edge and clamped inside the grid;
+ * shaped floors → centred on the nearest outline point, rounded and clamped.
+ * Returns null only when nothing changes (same x, y, w, h and no rotation).
+ */
+export function doorwayOnWall(
+  floor: Floor,
+  b: Pick<Block, 'x' | 'y' | 'w' | 'h' | 'rotation'>,
+): { x: number; y: number; w: number; h: number } | null {
+  const cx = b.x + b.w / 2;
+  const cy = b.y + b.h / 2;
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v)) || 0;
+
+  let x: number, y: number, w: number, h: number;
+  if (!floor.shape || floor.shape.kind === 'grid') {
+    const sides: [DoorSide, number][] = [
+      ['top', Math.abs(cy)],
+      ['bottom', Math.abs(floor.gridH - cy)],
+      ['left', Math.abs(cx)],
+      ['right', Math.abs(floor.gridW - cx)],
+    ];
+    let nearest = sides[0][0];
+    let best = sides[0][1];
+    for (let i = 1; i < sides.length; i++) {
+      if (sides[i][1] < best) { best = sides[i][1]; nearest = sides[i][0]; }
+    }
+    const long = Math.max(b.w, b.h);
+    const short = Math.min(b.w, b.h);
+    const horiz = nearest === 'top' || nearest === 'bottom';
+    w = Math.max(1, Math.min(floor.gridW, Math.round(horiz ? long : short)));
+    h = Math.max(1, Math.min(floor.gridH, Math.round(horiz ? short : long)));
+    x = nearest === 'left' ? 0 : nearest === 'right' ? floor.gridW - w : clamp(Math.round(cx - w / 2), 0, floor.gridW - w);
+    y = nearest === 'top' ? 0 : nearest === 'bottom' ? floor.gridH - h : clamp(Math.round(cy - h / 2), 0, floor.gridH - h);
+  } else {
+    const segs = floorOutlineSegments(floor);
+    if (!segs.length) return null;
+    let best = closestOnSegment(cx, cy, segs[0]);
+    for (let i = 1; i < segs.length; i++) {
+      const c = closestOnSegment(cx, cy, segs[i]);
+      if (c.dist2 < best.dist2) best = c;
+    }
+    w = Math.max(1, Math.min(floor.gridW, Math.round(b.w)));
+    h = Math.max(1, Math.min(floor.gridH, Math.round(b.h)));
+    x = clamp(Math.round(best.x - w / 2), 0, floor.gridW - w);
+    y = clamp(Math.round(best.y - h / 2), 0, floor.gridH - h);
+  }
+
+  if (x === b.x && y === b.y && w === b.w && h === b.h && !b.rotation) return null;
+  return { x, y, w, h };
 }

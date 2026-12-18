@@ -1,5 +1,6 @@
 import { store } from '../core/store.ts';
 import { buildingOf, buildingRotation } from '../core/buildings.ts';
+import { entranceOutside } from '../core/pathfinder.ts';
 import type { Block, BlockGroup, BlockShape, BlockType, Direction } from '../core/types.ts';
 import { BLOCK_SHAPES, blockCellBounds, blockRotation, floorTrims, normalizeRotation, radiiOf, shapeOf } from '../core/blockShape.ts';
 import { CATEGORY_PRESETS, MAX_INFO_ROWS, TYPE_DEFAULTS, hasDetails, imageUrl, isConnector, isPlace, isPoint, isStartPoint, logoSrc, safeUrl, visitorRole, visitorUrl } from '../core/types.ts';
@@ -57,8 +58,9 @@ export class Inspector {
       ? store.selectedBlocks().map((x) => `${x.id}:${x.type}:${x.shape ?? 'rect'}:${x.groupId ?? ''}`).join(',')
         + (g ? `:${g.hidden ?? ''}:${g.parentId ?? ''}:${store.group(g.parentId)?.name ?? ''}` : '')
       : '';
+    const isEntrance = b?.type === 'doorway' && !b.linkId && store.map ? (entranceOutside(store.map, b) ? 1 : 0) : '';
     const selId = sel ? (sel.kind === 'blocks' ? sel.ids.join(',') : sel.id) : '';
-    return [sel?.kind, selId, b?.type, form, bGroup, b?.linkId, links, buildings, floors, store.map?.blocks.length, cats, many, store.rotateSnap ? 1 : 0].join('|');
+    return [sel?.kind, selId, b?.type, form, bGroup, b?.linkId, links, isEntrance, buildings, floors, store.map?.blocks.length, cats, many, store.rotateSnap ? 1 : 0].join('|');
   }
 
   render() {
@@ -271,7 +273,9 @@ export class Inspector {
     const yField = numberField('Y', () => get().y, (v) => patch({ y: v }, `y:${id}`), { min: 0, max: floor.gridH - 1 });
     const wField = numberField('W', () => get().w, (v) => patch({ w: v }, `w:${id}`), { min: 1, max: floor.gridW });
     const hField = numberField('H', () => get().h, (v) => patch({ h: v }, `h:${id}`), { min: 1, max: floor.gridH });
-    const rotField = isPoint(b.type) ? null : this.bind(numberField(
+    const onBuilding = !!store.map && !!buildingOf(store.map, floor);
+    const noRotate = isPoint(b.type) || (b.type === 'doorway' && onBuilding);
+    const rotField = noRotate ? null : this.bind(numberField(
       'Rotation',
       () => blockRotation(get()),
       (v) => {
@@ -280,7 +284,7 @@ export class Inspector {
       },
       { min: -180, max: 180, step: store.rotateSnap ? 15 : 0.5, unit: '°' },
     ));
-    const rotControls = isPoint(b.type) ? null : h('div', { class: 'field' },
+    const rotControls = noRotate ? null : h('div', { class: 'field' },
       h('span', { class: 'field__label' }),
       h('div', { class: 'field__control btn-row' },
         h('button', {
@@ -355,6 +359,7 @@ export class Inspector {
     const isDoorway = b.type === 'doorway';
     const blockFloor = store.floor(b.floorId);
     const containerId = blockFloor && store.map ? (buildingOf(store.map, blockFloor)?.id ?? null) : null;
+    const isEntrance = isDoorway && !b.linkId && !!store.map && !!entranceOutside(store.map, b);
     const floors = store.floorsIn(containerId);
     const idx = floors.findIndex((f) => f.id === b.floorId);
     const linked = store.linkedBlocks(b);
@@ -371,7 +376,11 @@ export class Inspector {
       : h('p', {
         class: 'empty-note',
         text: isDoorway
-          ? 'Not linked yet. Add the other side so routes can pass through here.'
+          ? isEntrance
+            ? 'Entrance: routes go through it to the outside.'
+            : containerId
+              ? 'Not linked yet: link it to a doorway on the next building.'
+              : 'Not linked yet. Add the other side so routes can pass through here.'
           : 'Not linked yet. Link it to a floor above or below so routes can change floors here.',
       });
 
@@ -405,7 +414,7 @@ export class Inspector {
       }, icon('elevator'), 'Add on every floor')
       : null;
 
-    const addOtherSideBtn = isDoorway
+    const addOtherSideBtn = isDoorway && !isEntrance
       ? h('button', {
         class: 'btn btn--accent', type: 'button',
         onclick: () => {
