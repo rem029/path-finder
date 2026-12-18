@@ -1,6 +1,6 @@
 # 07 · Layout tree: layout levels hold their buildings, buildings hold their floors
 
-Status: Planned (asked 2026-12-18). Not started. Open questions below need answers before step 1.
+Status: Done (2026-12-18, branch `plan-07-layout-tree`). Steps 2–5, 7 and the demo seed built by agy Gemini Helium (High). See [result.md](result.md); demo "Demo Lantern Quay", `/v/demo-lantern-quay`.
 
 ## Goal
 
@@ -8,11 +8,11 @@ Make a map easier to read and work on by showing it as one tree, with the layout
 
 ```
 Layout · Ground
-  blocks on the layout (walkways, plaza, kiosks…)
   Building A
     G · 1F · 2F
   Building B
     G · 1F
+  blocks on the layout (walkways, plaza, kiosks…)
 Layout · Underground concourse
   blocks
 ```
@@ -48,18 +48,35 @@ layout floor at the same height through its entrance doorway (`withEntrances`, p
    visitor page is untouched.
 2. `standsOn` field (types, validate, db, inspector "Stands on" select) and a helper
    `buildingLayout(map, building)` that returns the field or the worked-out level.
-3. Hierarchy: layout levels as top groups, each with its blocks and then its buildings (each building
+3. Hierarchy: layout levels as top groups, each with its buildings first and then its blocks (each building
    with its floors). Drag a building onto another layout level to move it there (sets `standsOn` and the
    building's elevation to that level, one `store.update`).
 4. Floor switcher in the bottom bar: the same tree (Layout · Ground → buildings → floors).
 5. Focus on a layout level: the scene shows that level and its buildings; other layout levels fade.
 6. Test map "Test · Plan 07: layout tree" (two layout levels, three buildings, one building reached from
    both levels), route checks, browser check on the public URL.
-7. Demo map and `result.md`.
+7. Maps page (asked 2026-12-18): a page that lists every map as a card with an overall preview, like a
+   design tool's file browser, opened from the map menu. Easy to scroll on a phone. Details (how previews are
+   made, sort, search) are settled before building.
+8. Demo map and `result.md`.
 
-## Open questions
+## Decisions (answered 2026-12-18)
 
-1. Name: "Layout" for the top level? Other plain options: "Ground", "Area", "Site".
-2. When a layout level is focused, should the other layout levels be hidden, or shown faded?
-3. A building with doors on two layout levels: list it under the lower level only, or under both?
-4. Fold this into plan 06 (builder mode), or build it as its own plan before or after 06?
+1. Name: **Layout** ("Layout · Ground"). Demo floors named "Site" keep that name: it is map data, not editor text.
+2. Focus on a layout level: the other layout levels are **shown faded**, and clicks only reach the focused level.
+3. A building with doors on two layout levels is **listed once**, under its "Stands on" level (default: the lower one).
+4. Plan 06 is done; this is its own plan.
+5. In the hierarchy a layout level lists its buildings first, then its blocks (found on Demo Oasis: the hotel sat under ~210 blocks).
+6. Until the maps page exists, the map menu's list scrolls on its own and opens at the current map; "New map"
+   and "Delete this map" stay in view under it (hard to scroll on a fold phone with 34 maps).
+7. Maps page (answered 2026-12-18):
+   - **Preview**: drawn on the page from each map's data, angled like the ortho view (floors stacked by
+     height, blocks as flat-coloured boxes in the map's theme colours, no labels). Always current; no database change for it.
+   - **Sort**: most recently changed first (default), or A–Z.
+   - **Search**: one box that filters by map name as you type.
+   - **Opening it**: the map menu button in the top bar becomes **"Maps"** (back to the maps page). The page has
+     **"New map"**. Tapping a card opens that map.
+   - **No delete from the editor any more: archive.** A card's ⋯ menu has "Archive". Archived maps sit under an
+     "Archived" tab with "Restore" and "Delete now" per map, plus "Delete all now". Archived maps are deleted
+     for good 30 days after archiving (checked when the server starts and when the maps list loads).
+     Archiving leaves the publish state as it is. Database: one added column `maps.archived_at` (add-only).

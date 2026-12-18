@@ -9,8 +9,9 @@ import { runTidy } from './tidyBadge.ts';
 import { SHOW_TYPES } from '../core/store.ts';
 
 /** Unity-like keyboard shortcuts. */
-export function bindShortcuts(vp: Viewport, toolbar: Toolbar) {
+export function bindShortcuts(vp: Viewport, toolbar: Toolbar, isBlocked?: () => boolean) {
   window.addEventListener('keydown', (e) => {
+    if (isBlocked?.()) return;
     if (isTyping(e)) {
       if (e.key === 'Escape') (e.target as HTMLElement).blur();
       return;

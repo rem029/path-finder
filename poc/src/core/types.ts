@@ -185,6 +185,8 @@ export interface Building {
   rotation?: number;
   /** Ground level on the site in metres; absent = 0. */
   elevation?: number;
+  /** Layout floor (a floor with no building) this building stands on, for the editor tree. Absent or unknown = the layout floor at the building's elevation, else the lowest one (see buildingLayout). */
+  standsOn?: string;
 }
 
 export interface Floor {
@@ -304,6 +306,8 @@ export interface MapSummary {
   id: string;
   name: string;
   updatedAt: string;
+  /** When the map was archived; deleted for good 30 days later. null = not archived. */
+  archivedAt: string | null;
 }
 
 export const TYPE_DEFAULTS: Record<BlockType, { color: string; height: number; label: string }> = {

@@ -11,12 +11,13 @@ import { h } from './ui/dom.ts';
 import { FloorToggle } from './ui/floorToggle.ts';
 import { bindShortcuts } from './ui/shortcuts.ts';
 import { Toolbar } from './ui/toolbar.ts';
+import { MapsPage } from './ui/mapsPage.ts';
 import { TidyBadge } from './ui/tidyBadge.ts';
 import { ProblemsBadge } from './ui/problemsBadge.ts';
 import { QuickBar } from './ui/quickBar.ts';
 import type { VisitorCamera } from './core/types.ts';
 import { applyTheme, themeOf } from './core/theme.ts';
-import { closeOverlays, layoutMode, restorePanels } from './ui/layout.ts';
+import { closeOverlays, restorePanels } from './ui/layout.ts';
 import { applyEditorLook } from './ui/settingsPanel.ts';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -106,13 +107,29 @@ $('inspector').addEventListener('click', (e) => {
   const head = (e.target as HTMLElement).closest('.panel__head');
   if (head && isPhone()) document.body.classList.toggle('sheet-open');
 });
-// On compact screens, entering Play shows the right panel so editors see the route pickers.
-store.on('mode', (mode) => {
-  if (!store.readOnly && mode === 'play' && layoutMode() === 'compact') document.body.classList.remove('hide-right');
-});
+// Phones in Play mode: keep the floor pill row sitting just above the bottom sheet.
+if (!store.readOnly) {
+  const inspectorEl = $('inspector');
+  const phoneMq = window.matchMedia('(max-width: 760px)');
+  const syncSheetInset = () => {
+    if (!phoneMq.matches || !document.body.classList.contains('is-playing')) {
+      document.body.style.setProperty('--sheet-inset', '0px');
+      return;
+    }
+    const open = document.body.classList.contains('sheet-open');
+    const safeBottom = parseFloat(getComputedStyle(inspectorEl).paddingBottom) || 0;
+    const visible = open ? inspectorEl.offsetHeight : 52 + safeBottom;
+    document.body.style.setProperty('--sheet-inset', `${visible}px`);
+  };
+  new ResizeObserver(syncSheetInset).observe(inspectorEl);
+  new MutationObserver(syncSheetInset).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  phoneMq.addEventListener('change', syncSheetInset);
+  syncSheetInset();
+}
 
-const toolbar = new Toolbar($('topbar'), viewport, loadMap, problemsBadge ? () => problemsBadge.open() : undefined);
-bindShortcuts(viewport, toolbar);
+const mapsPage = store.readOnly ? null : new MapsPage(loadMap);
+const toolbar = new Toolbar($('topbar'), viewport, () => mapsPage?.open(), problemsBadge ? () => problemsBadge.open() : undefined);
+bindShortcuts(viewport, toolbar, () => !!mapsPage?.isOpen);
 
 async function loadMap(id: string) {
   if (store.saveStatus !== 'saved') await store.save();
@@ -177,7 +194,7 @@ window.addEventListener('beforeunload', (e) => {
     if (publishId) {
       await loadVisitor(publishId);
     } else {
-      const maps = await api.listMaps();
+      const maps = (await api.listMaps()).filter((m) => !m.archivedAt);
       const wanted = new URLSearchParams(location.search).get('map') ?? localStorage.getItem('wayfinder:map');
       const id = maps.find((m) => m.id === wanted)?.id ?? maps[0]?.id ?? (await api.createMap('Untitled map')).id;
       await loadMap(id);

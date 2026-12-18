@@ -1,3 +1,4 @@
+import { buildingLayout, floorElevation } from '../core/buildings.ts';
 import { store } from '../core/store.ts';
 import type { Block, BlockGroup, BlockType, Building, Floor } from '../core/types.ts';
 import { h, icon, toast } from './dom.ts';
@@ -5,7 +6,8 @@ import { closeOverlays, layoutMode } from './layout.ts';
 
 type DragPayload =
   | { kind: 'items'; ids: string[]; groupIds: string[] }
-  | { kind: 'floor'; floorId: string };
+  | { kind: 'floor'; floorId: string }
+  | { kind: 'building'; buildingId: string };
 let dragging: DragPayload | null = null;
 
 const TYPE_ORDER: BlockType[] = ['room', 'marker', 'kiosk', 'stairs', 'escalator', 'elevator', 'doorway', 'walkway', 'obstacle', 'wall'];
@@ -62,11 +64,20 @@ export class Hierarchy {
       return;
     }
 
+    const map = store.map!;
     const items: HTMLElement[] = [];
     for (const floor of store.floorsIn(null).reverse()) {
-      if (!this.filter || this.floorMatches(floor)) items.push(this.floorSection(floor, true, false));
+      const owned = buildings.filter((b) => buildingLayout(map, b)?.id === floor.id);
+      const open = !this.collapsed.has(floor.id) || !!this.filter;
+      const nested = open
+        ? owned.map((b) => this.buildingSection(b)).filter((el): el is HTMLElement => el !== null)
+        : [];
+      if (this.filter && !this.floorMatches(floor) && !nested.length) continue;
+      const extra = nested.length ? [h('div', { class: 'tree__layout-buildings' }, ...nested)] : [];
+      items.push(this.floorSection(floor, true, false, extra));
     }
     for (const b of buildings) {
+      if (buildingLayout(map, b)) continue;
       const section = this.buildingSection(b);
       if (section) items.push(section);
     }
@@ -92,12 +103,23 @@ export class Hierarchy {
 
     const open = !this.collapsed.has(b.id) || !!this.filter;
     const selected = sel?.kind === 'building' && sel.id === b.id;
+    const draggableBuilding = store.floorsIn(null).length > 1;
     const head = h('div', {
       class: `tree__building${selected ? ' is-selected' : ''}`,
-      role: 'treeitem', 'aria-expanded': String(open), tabindex: '0',
+      role: 'treeitem', 'aria-expanded': String(open), tabindex: '0', draggable: draggableBuilding,
       onclick: () => store.select({ kind: 'building', id: b.id }),
       ondblclick: () => store.focus('building', b.id),
       onkeydown: (e: KeyboardEvent) => e.key === 'Enter' && store.select({ kind: 'building', id: b.id }),
+      ondragstart: draggableBuilding ? (e: DragEvent) => {
+        dragging = { kind: 'building', buildingId: b.id };
+        head.classList.add('is-dragging');
+        if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', ''); }
+      } : undefined,
+      ondragend: draggableBuilding ? () => {
+        dragging = null;
+        head.classList.remove('is-dragging');
+        this.setDrop(null);
+      } : undefined,
     },
       this.caret(b.id, open),
       icon('building'),
@@ -115,7 +137,7 @@ export class Hierarchy {
     return h('div', { class: 'tree__group' }, head, h('div', { class: 'tree__building-floors' }, ...body));
   }
 
-  private floorSection(floor: Floor, draggableFloor: boolean, forceShow: boolean) {
+  private floorSection(floor: Floor, draggableFloor: boolean, forceShow: boolean, extra: HTMLElement[] = []) {
     const sel = store.selection;
     const selected = new Set(store.selectedIds());
     const match = (b: Block) => forceShow || this.blockMatches(b);
@@ -157,6 +179,7 @@ export class Hierarchy {
       }, icon(floor.visible ? 'eye' : 'eyeOff')),
     );
     this.bindDrop(head, floorTarget, floor.name);
+    if (!floor.buildingId && store.buildings().length) this.bindLayoutDrop(head, floor);
     if (!open) return h('div', { class: 'tree__group' }, head);
 
     // Groups first (as nested folders), then the blocks that aren't in a group.
@@ -187,10 +210,10 @@ export class Hierarchy {
     }
     const loose = all.filter((b) => !b.groupId || !floorGroupIds.has(b.groupId)).filter((b) => floorMatch || match(b)).sort(order);
     children.push(...loose.map((b) => this.blockRow(b, selected.has(b.id), 0)));
-    if (!children.length) {
+    if (!children.length && !extra.length) {
       children.push(h('div', { class: 'tree__empty', text: this.filter ? 'No matches' : 'Empty. Draw blocks on this floor.' }));
     }
-    return h('div', { class: 'tree__group' }, head, ...children);
+    return h('div', { class: 'tree__group' }, head, ...extra, ...children);
   }
 
   private canDrop(target: { floorId: string; groupId: string | null }): boolean {
@@ -207,6 +230,13 @@ export class Hierarchy {
     if (!dragging || dragging.kind !== 'floor') return false;
     const f = store.floor(dragging.floorId);
     return !!f && (f.buildingId ?? null) !== buildingId;
+  }
+
+  private canDropBuilding(floorId: string): boolean {
+    if (!dragging || dragging.kind !== 'building' || !store.map) return false;
+    const floor = store.floor(floorId);
+    const building = store.building(dragging.buildingId);
+    return !!floor && !floor.buildingId && !!building && buildingLayout(store.map, building)?.id !== floorId;
   }
 
   private setDrop(el: HTMLElement | null) {
@@ -254,6 +284,29 @@ export class Hierarchy {
       this.setDrop(null);
       store.setFloorBuilding(floorId, b.id);
       toast(`Moved to ${b.name}`);
+    });
+  }
+
+  private bindLayoutDrop(row: HTMLElement, floor: Floor) {
+    row.addEventListener('dragover', (e: DragEvent) => {
+      if (!this.canDropBuilding(floor.id)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      this.setDrop(row);
+    });
+    row.addEventListener('dragleave', (e: DragEvent) => {
+      if (this.dropEl === row && !row.contains(e.relatedTarget as Node | null)) this.setDrop(null);
+    });
+    row.addEventListener('drop', (e: DragEvent) => {
+      if (!this.canDropBuilding(floor.id) || !dragging || dragging.kind !== 'building') return;
+      e.preventDefault();
+      const { buildingId } = dragging;
+      const building = store.building(buildingId);
+      dragging = null;
+      this.setDrop(null);
+      if (!building || !store.map) return;
+      store.patchBuilding(building.id, { standsOn: floor.id, elevation: floorElevation(store.map, floor) });
+      toast(`Moved ${building.name} to ${floor.name}`);
     });
   }
 
