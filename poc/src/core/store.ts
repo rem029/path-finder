@@ -3,10 +3,10 @@ import { Emitter } from './emitter.ts';
 import type { RouteResult } from './pathfinder.ts';
 import type { Block, BlockGroup, BlockType, Building, Floor, MapData } from './types.ts';
 import { TYPE_DEFAULTS, isConnector, isPoint } from './types.ts';
-import { blockSiteRect, buildingOf, floorElevation as calcFloorElevation, floorsIn as containerFloors, floorWorldRect, fromSite } from './buildings.ts';
+import { blockSiteRect, buildingCentre, buildingOf, floorCoversSitePoint, floorElevation as calcFloorElevation, floorPlacement, floorsIn as containerFloors, floorWorldRect, fromSite, placeAroundCentre } from './buildings.ts';
 import { applyTidyPlan, checkWalkways, gapWalkways, planTidyFloor, type WalkwayCheck } from './walkways.ts';
 import { unreachablePlaces } from './pathfinder.ts';
-import { blockCellBounds, blockRotation, type PickableShape } from './blockShape.ts';
+import { blockCellBounds, blockRotation, normalizeRotation, type PickableShape } from './blockShape.ts';
 import { ringShops, type RingOptions } from './ring.ts';
 
 export type Tool = 'hand' | 'move' | 'scale' | 'rotate' | 'draw';
@@ -146,23 +146,30 @@ function planDoorwayOtherSide(map: MapData, blockId: string, maxElevDiff = Infin
   for (const f of map.floors) {
     if ((buildingOf(map, f)?.id ?? null) === srcContainer) continue;
     if (linkedDoorFloors.has(f.id)) continue;
-    const fr = floorWorldRect(map, f);
-    if (cx < fr.x0 || cx > fr.x1 || cy < fr.y0 || cy > fr.y1) continue;
+    if (!floorCoversSitePoint(map, f, cx, cy)) continue;
     const diff = Math.abs(calcFloorElevation(map, f) - srcElev);
     if (diff <= maxElevDiff && diff < bestDiff) { bestDiff = diff; target = f; }
   }
   if (!target) return null;
 
-  const a = fromSite(map, target, rect.x0, rect.y0);
-  const c = fromSite(map, target, rect.x1, rect.y1);
-  const rx0 = Math.round(Math.min(a.x, c.x));
-  const ry0 = Math.round(Math.min(a.y, c.y));
-  const rx1 = Math.round(Math.max(a.x, c.x));
-  const ry1 = Math.round(Math.max(a.y, c.y));
-  const w = Math.max(1, Math.min(target.gridW, rx1 - rx0));
-  const h = Math.max(1, Math.min(target.gridH, ry1 - ry0));
-  const x = Math.max(0, Math.min(target.gridW - w, rx0));
-  const y = Math.max(0, Math.min(target.gridH - h, ry0));
+  const srcRot = floorPlacement(map, srcFloor).rotation;
+  const targetRot = floorPlacement(map, target).rotation;
+  let rawW = src.w;
+  let rawH = src.h;
+  if (srcRot % 90 === 0 && targetRot % 90 === 0) {
+    const a = fromSite(map, target, rect.x0, rect.y0);
+    const c = fromSite(map, target, rect.x1, rect.y1);
+    rawW = Math.abs(a.x - c.x);
+    rawH = Math.abs(a.y - c.y);
+  } else if (((srcRot - targetRot) % 180 + 180) % 180 === 90) {
+    rawW = src.h;
+    rawH = src.w;
+  }
+  const w = Math.max(1, Math.min(target.gridW, Math.round(rawW)));
+  const h = Math.max(1, Math.min(target.gridH, Math.round(rawH)));
+  const centre = fromSite(map, target, cx, cy);
+  const x = Math.max(0, Math.min(target.gridW - w, Math.round(centre.x - w / 2)));
+  const y = Math.max(0, Math.min(target.gridH - h, Math.round(centre.y - h / 2)));
 
   const linkId = src.linkId ?? uid();
   const { groupId: _groupId, ...base } = src;
@@ -1111,7 +1118,24 @@ class Store extends Emitter<Events> {
       if (!b) return;
       Object.assign(b, patch);
       if (!b.turn) delete b.turn;
+      if (!b.rotation) delete b.rotation;
       if (!b.elevation) delete b.elevation;
+    }, { coalesce });
+  }
+
+  /** Turns a building around its site centre in one undoable update (replaces any legacy `turn`). */
+  rotateBuilding(id: string, rotation: number, coalesce?: string) {
+    this.update((m) => {
+      const b = m.buildings?.find((x) => x.id === id);
+      if (!b) return;
+      const centre = buildingCentre(m, b);
+      const next = normalizeRotation(rotation);
+      delete b.turn;
+      if (next) b.rotation = next;
+      else delete b.rotation;
+      const pos = placeAroundCentre(m, b, next, centre);
+      b.x = pos.x;
+      b.y = pos.y;
     }, { coalesce });
   }
 

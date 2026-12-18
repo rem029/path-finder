@@ -31,7 +31,8 @@ if (store.readOnly) {
   $('viewport').append(where);
 }
 const play = new PlayPanel(store.readOnly ? where : $('inspector'));
-const floorToggle = new FloorToggle($('viewport'));
+const palette = store.readOnly ? null : new Palette($('palette'), $('hint'), viewport.tools);
+const floorToggle = new FloorToggle($('viewport'), palette?.floorMenu);
 if (store.readOnly) {
   // Keep the building framed beside the panel as it opens, closes or changes size:
   // a bottom sheet on phones and tablets, a left side panel (like a maps app) on wide screens.
@@ -53,7 +54,6 @@ viewport.tools.onPlayPick = (id) => play.pick(id);
 const inspector = store.readOnly ? null : new Inspector($('inspector'));
 if (!store.readOnly) {
   new Hierarchy($('hierarchy'));
-  new Palette($('palette'), $('hint'), viewport.tools);
   $('viewport-stack').prepend(new TidyBadge(viewport.mapView).el);
 } else {
   const coarse = window.matchMedia('(pointer: coarse)').matches;

@@ -2,7 +2,7 @@ import { DROP_SIZE, TYPE_DEFAULTS, isPoint, type Block, type BlockType, type Flo
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { blockCellBounds, blockRotation, normalizeRotation } from '../core/blockShape.ts';
-import { buildingOf } from '../core/buildings.ts';
+import { buildingCentre, buildingOf, buildingRotation } from '../core/buildings.ts';
 import { store } from '../core/store.ts';
 import { toast } from '../ui/dom.ts';
 import type { CameraController } from './cameraController.ts';
@@ -35,6 +35,15 @@ export class EditorTools {
   private turn: { ids: string[]; cx: number; cz: number; origin: Map<string, THREE.Vector3>; angle: number } | null = null;
   /** Building (or one of its floors) selected: the gizmo moves the pivot in site space and every floor follows. */
   private building: { id: string; start: THREE.Vector3; origin: Map<string, THREE.Vector3> } | null = null;
+  /** Rotate mode with a building (or one of its floors) selected: turns every floor around its site centre. */
+  private buildingTurn: {
+    id: string;
+    cx: number;
+    cz: number;
+    start: number;
+    angle: number;
+    origin: Map<string, { pos: THREE.Vector3; rotY: number }>;
+  } | null = null;
   /** Shift held: a drag on the floor draws a selection box instead of panning, or flips rotate snap. */
   private shift = false;
   private boxEl: HTMLElement;
@@ -110,6 +119,7 @@ export class EditorTools {
     this.gizmo.camera = this.cam.camera;
     this.multi = null;
     this.building = null;
+    this.buildingTurn = null;
     this.turn = null;
     this.angleEl.hidden = true;
     this.pivot.removeFromParent();
@@ -123,10 +133,8 @@ export class EditorTools {
       const floor = blocks.length ? this.view.floors.get(blocks[0].floorId) : null;
       const sameFloor = blocks.every((b) => b.floorId === blocks[0].floorId);
       const canTurn = blocks.length > 0 && sameFloor && !!floor && (blocks.length > 1 || !isPoint(blocks[0].type));
-      if (!canTurn) {
-        this.gizmo.detach();
-        this.attachedId = null;
-      } else {
+      const bld = !blocks.length ? this.selectedBuilding() : null;
+      if (canTurn) {
         let cx: number, cz: number;
         if (blocks.length === 1) {
           cx = blocks[0].x + blocks[0].w / 2;
@@ -152,6 +160,27 @@ export class EditorTools {
         this.gizmo.showX = false;
         this.gizmo.showZ = false;
         this.gizmo.showY = true;
+      } else if (bld && store.map) {
+        const centre = buildingCentre(store.map, bld);
+        const cx = centre.x, cz = centre.y;
+        this.pivot.position.set(cx, bld.elevation ?? 0, cz);
+        this.view.root.add(this.pivot);
+        this.pivot.updateWorldMatrix(true, false);
+        const origin = new Map<string, { pos: THREE.Vector3; rotY: number }>();
+        for (const f of store.floorsIn(bld.id)) {
+          const obj = this.view.floors.get(f.id);
+          if (obj) origin.set(f.id, { pos: obj.group.position.clone(), rotY: obj.group.rotation.y });
+        }
+        this.buildingTurn = { id: bld.id, cx, cz, start: buildingRotation(bld), angle: 0, origin };
+        this.gizmo.attach(this.pivot);
+        this.attachedId = null;
+        this.gizmo.setMode('rotate');
+        this.gizmo.showX = false;
+        this.gizmo.showZ = false;
+        this.gizmo.showY = true;
+      } else {
+        this.gizmo.detach();
+        this.attachedId = null;
       }
     } else if (ids.length > 1) {
       const blocks = ids.map((id) => store.block(id)!).filter(Boolean);
@@ -498,6 +527,35 @@ export class EditorTools {
       this.angleEl.hidden = false;
       return;
     }
+    if (this.buildingTurn) {
+      const t = this.buildingTurn;
+      const raw = (-this.pivot.rotation.y * 180) / Math.PI;
+      const snap = store.rotateSnap !== this.shift;
+      let theta = snap ? Math.round(raw / 15) * 15 : Math.round(raw * 2) / 2;
+      if (theta === 0) theta = 0;
+      const phi = (-theta * Math.PI) / 180;
+      this.pivot.rotation.set(0, phi, 0);
+      t.angle = theta;
+
+      const cos = Math.cos(phi), sin = Math.sin(phi);
+      for (const [id, o] of t.origin) {
+        const floor = this.view.floors.get(id);
+        if (!floor) continue;
+        const dx = o.pos.x - t.cx, dz = o.pos.z - t.cz;
+        floor.group.position.set(t.cx + dx * cos + dz * sin, o.pos.y, t.cz - dx * sin + dz * cos);
+        floor.group.rotation.y = o.rotY + phi;
+        floor.group.updateWorldMatrix(true, false);
+        floor.inv.copy(floor.group.matrixWorld).invert();
+      }
+
+      const r = this.dom.getBoundingClientRect();
+      const sign = theta > 0 ? '+' : theta < 0 ? '−' : '';
+      this.angleEl.textContent = `${sign}${Math.abs(theta)}°`;
+      this.angleEl.style.left = `${this.pointer.x - r.left + this.dom.offsetLeft + 14}px`;
+      this.angleEl.style.top = `${this.pointer.y - r.top + this.dom.offsetTop - 28}px`;
+      this.angleEl.hidden = false;
+      return;
+    }
     if (this.building) {
       const b = this.building;
       const x = THREE.MathUtils.clamp(Math.round(this.pivot.position.x), -2000, 2000) || 0;
@@ -593,6 +651,26 @@ export class EditorTools {
       });
       if (!changed) { resetPreview(); return; }
       store.patchBlocks(blocks.map((b) => b.id), (b) => next.get(b.id)!);
+      return;
+    }
+    if (this.buildingTurn) {
+      const t = this.buildingTurn;
+      this.angleEl.hidden = true;
+      const resetPreview = () => {
+        for (const [id, o] of t.origin) {
+          const floor = this.view.floors.get(id);
+          if (!floor) continue;
+          floor.group.position.copy(o.pos);
+          floor.group.rotation.y = o.rotY;
+          floor.group.updateWorldMatrix(true, false);
+          floor.inv.copy(floor.group.matrixWorld).invert();
+        }
+        this.pivot.rotation.set(0, 0, 0);
+      };
+      if (!t.angle) { resetPreview(); return; }
+      const next = normalizeRotation(t.start + t.angle);
+      if (next === t.start) { resetPreview(); return; }
+      store.rotateBuilding(t.id, t.start + t.angle);
       return;
     }
     if (this.building) {

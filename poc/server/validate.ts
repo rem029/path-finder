@@ -56,6 +56,7 @@ export function parseMap(id: string, body: any): MapData {
   const buildings: Building[] = (Array.isArray(body.buildings) ? body.buildings : []).slice(0, MAX_BUILDINGS)
     .map((b: any): Building => {
       const turn = int(b?.turn, 0, 3, 0);
+      const rotation = typeof b?.rotation === 'number' || typeof b?.rotation === 'string' ? normalizeRotation(b.rotation) : 0;
       const elevation = num(b?.elevation, -50, 500, 0);
       return {
         id: str(b?.id, 64),
@@ -63,6 +64,7 @@ export function parseMap(id: string, body: any): MapData {
         x: int(b?.x, -2000, 2000, 0) || 0,
         y: int(b?.y, -2000, 2000, 0) || 0,
         ...(turn ? { turn } : {}),
+        ...(rotation ? { rotation } : {}),
         ...(elevation ? { elevation } : {}),
       };
     })

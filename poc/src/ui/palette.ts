@@ -55,7 +55,9 @@ export class Palette {
   private shapeMenu: HTMLElement;
   private shapeButtons = new Map<PickableShape, HTMLButtonElement>();
   private toolButtons = new Map<Tool, HTMLButtonElement>();
-  private floorName: HTMLElement;
+  readonly floorMenu: HTMLElement;
+  private floorSwitch: HTMLElement;
+  private floorName: HTMLButtonElement;
   private dragPill: HTMLElement;
   private drag: PendingDrag | null = null;
   private suppressClick = false;
@@ -64,7 +66,15 @@ export class Palette {
     this.el = el;
     this.hint = hint;
     this.tools = tools;
-    this.floorName = h('span', { class: 'floor-switch__name' });
+    this.floorMenu = h('div', { class: 'floor-switch__menu', hidden: true });
+    this.floorName = h('button', {
+      class: 'btn floor-switch__name',
+      type: 'button',
+      title: 'Floors',
+      'aria-haspopup': 'true',
+      'aria-expanded': 'false',
+      onclick: () => (this.floorMenu.hidden ? this.openFloors() : this.closeFloors()),
+    }) as HTMLButtonElement;
 
     // 1. Mode: Draw | Drag segmented switch.
     const modeBtn = (mode: PlaceMode, label: string, tip: string) => {
@@ -129,12 +139,20 @@ export class Palette {
 
     // Floating menus and drag chip live on body so backdrop-filter / overflow-x on the pill bar never clip or shift fixed coordinates.
     this.dragPill = h('div', { class: 'drag-pill', hidden: true });
-    document.body.append(this.blocksMenu, this.shapeMenu, this.dragPill);
+    document.body.append(this.blocksMenu, this.shapeMenu, this.floorMenu, this.dragPill);
 
     document.addEventListener('pointerdown', (e) => {
       const target = e.target as Node;
       if (!this.blocksMenu.hidden && !this.blockToggle.contains(target) && !this.blocksMenu.contains(target)) this.closeBlocks();
       if (!this.shapeMenu.hidden && !this.shapeToggle.contains(target) && !this.shapeMenu.contains(target)) this.closeShapes();
+      if (!this.floorMenu.hidden && !this.floorName.contains(target) && !this.floorMenu.contains(target)) this.closeFloors();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !this.floorMenu.hidden) {
+        e.stopPropagation();
+        this.closeFloors(true);
+      }
     });
 
     this.blocksMenu.addEventListener('keydown', (e) => {
@@ -159,7 +177,7 @@ export class Palette {
     });
 
     // 4. Floor switcher.
-    const floorSwitch = h('div', { class: 'floor-switch' },
+    this.floorSwitch = h('div', { class: 'floor-switch' },
       h('button', { class: 'btn btn--icon', type: 'button', title: 'Floor below (Page Down)', 'aria-label': 'Floor below', onclick: () => store.stepFloor(-1) }, icon('down')),
       this.floorName,
       h('button', { class: 'btn btn--icon', type: 'button', title: 'Floor above (Page Up)', 'aria-label': 'Floor above', onclick: () => store.stepFloor(1) }, icon('up')));
@@ -179,10 +197,11 @@ export class Palette {
       this.blockToggle,
       this.shapeGroup,
       h('span', { class: 'palette__sep', 'aria-hidden': 'true' }),
-      floorSwitch,
+      this.floorSwitch,
       mobileTools,
     );
 
+    store.on('activeFloor', () => this.closeFloors());
     for (const ev of ['tool', 'activeFloor', 'mode', 'map'] as const) store.on(ev, () => this.sync());
     this.sync();
   }
@@ -198,18 +217,21 @@ export class Palette {
     this.closeBlocks(true);
   }
 
-  private placeMenuAbove(menu: HTMLElement, anchor: HTMLElement) {
+  private placeMenuAbove(menu: HTMLElement, anchor: HTMLElement, align: 'left' | 'right' = 'left') {
     const r = anchor.getBoundingClientRect();
-    const bottom = innerHeight - r.top + 8;
-    menu.style.bottom = `${bottom}px`;
-    menu.style.maxHeight = `${Math.max(160, r.top - 16)}px`;
+    const top = Math.min(r.top, this.el.getBoundingClientRect().top);
+    menu.style.bottom = `${innerHeight - top + 8}px`;
+    menu.style.maxHeight = `${Math.max(160, top - 16)}px`;
+    menu.style.left = '';
     menu.hidden = false;
     const width = menu.offsetWidth || 200;
-    menu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - width - 8))}px`;
+    const left = align === 'right' ? r.right - width : r.left;
+    menu.style.left = `${Math.max(8, Math.min(left, innerWidth - width - 8))}px`;
   }
 
   private openBlocks() {
     this.closeShapes();
+    this.closeFloors();
     this.placeMenuAbove(this.blocksMenu, this.blockToggle);
     this.blockToggle.setAttribute('aria-expanded', 'true');
     this.blockButtons.get(store.drawType)?.focus();
@@ -224,6 +246,7 @@ export class Palette {
 
   private openShapes() {
     this.closeBlocks();
+    this.closeFloors();
     this.placeMenuAbove(this.shapeMenu, this.shapeToggle);
     this.shapeToggle.setAttribute('aria-expanded', 'true');
     this.shapeButtons.get(store.drawShape)?.focus();
@@ -234,6 +257,23 @@ export class Palette {
     this.shapeMenu.hidden = true;
     this.shapeToggle.setAttribute('aria-expanded', 'false');
     if (refocus) this.shapeToggle.focus();
+  }
+
+  private openFloors() {
+    if (this.floorName.disabled) return;
+    this.closeBlocks();
+    this.closeShapes();
+    this.placeMenuAbove(this.floorMenu, this.floorSwitch, 'right');
+    this.floorName.setAttribute('aria-expanded', 'true');
+    (this.floorMenu.querySelector<HTMLElement>('.is-active .floor-toggle__name')
+      ?? this.floorMenu.querySelector<HTMLElement>('button'))?.focus();
+  }
+
+  private closeFloors(refocus = false) {
+    if (this.floorMenu.hidden) return;
+    this.floorMenu.hidden = true;
+    this.floorName.setAttribute('aria-expanded', 'false');
+    if (refocus) this.floorName.focus();
   }
 
   // ── Drag to place (Drag mode) ────────────────────────────
@@ -257,6 +297,7 @@ export class Palette {
       this.suppressClick = true;
       this.closeBlocks();
       this.closeShapes();
+      this.closeFloors();
       store.setDrawType(d.type);
       // Capture on the always-visible Blocks button so hiding the menu never drops capture.
       try { this.blockToggle.setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -327,6 +368,7 @@ export class Palette {
     if (store.mode !== 'edit') {
       this.closeBlocks();
       this.closeShapes();
+      this.closeFloors();
       this.cancelDrag();
     }
     const drawing = store.mode === 'edit' && store.tool === 'draw';
@@ -376,7 +418,10 @@ export class Palette {
     if (hideShape) this.closeShapes();
 
     const floor = store.activeFloor();
+    const hasManyFloors = (store.map?.floors.length ?? 0) >= 2;
     this.floorName.textContent = floor ? store.floorTitle(floor.id) : '—';
+    this.floorName.disabled = !hasManyFloors;
+    if (!hasManyFloors) this.closeFloors();
 
     const keys = (...parts: (string | [string])[]) =>
       parts.map((p) => (Array.isArray(p) ? h('kbd', { text: p[0] }) : document.createTextNode(p)));

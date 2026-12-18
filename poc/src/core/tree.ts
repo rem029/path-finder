@@ -104,6 +104,7 @@ export function upgradeMap(map: MapData): MapDoc {
       height: 0, color: WHITE, linkId: null, direction: BOTH,
     };
     if (b.turn !== undefined) tb.turn = b.turn;
+    if (b.rotation !== undefined) tb.rotation = b.rotation;
     if (b.elevation !== undefined) tb.elevation = b.elevation;
     return tb;
   });
@@ -230,6 +231,7 @@ export function flattenDoc(doc: MapDoc): MapData {
     ? doc.blocks.filter((b) => b.kind === 'building').map((b): Building => {
       const out: Building = { id: b.id, name: b.label, x: b.x, y: b.y };
       if (b.turn !== undefined) out.turn = b.turn;
+      if (b.rotation !== undefined) out.rotation = b.rotation;
       if (b.elevation !== undefined) out.elevation = b.elevation;
       return out;
     })

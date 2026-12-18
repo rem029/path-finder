@@ -167,8 +167,10 @@ export interface Building {
   /** Top-left corner of the building's footprint on the site (after turning), in site cells. */
   x: number;
   y: number;
-  /** Quarter turns clockwise (0–3); the footprint turns in place, keeping its top-left at x, y. Absent = 0. */
+  /** Old form: quarter turns clockwise (0–3). Still read when `rotation` is absent; new saves write `rotation`. */
   turn?: number;
+  /** Degrees clockwise on the plan, in (−180, 180]; the footprint turns and x, y stays the top-left of its axis-aligned footprint. Absent = turn × 90 (old maps), else 0. */
+  rotation?: number;
   /** Ground level on the site in metres; absent = 0. */
   elevation?: number;
 }

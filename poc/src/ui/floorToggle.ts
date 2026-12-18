@@ -6,13 +6,17 @@ import { h, icon } from './dom.ts';
  * with an eye to show or hide it. Editors save the change; visitors only change their own view.
  */
 export class FloorToggle {
+  private host: HTMLElement;
+  private editHost?: HTMLElement;
   private el: HTMLElement;
   private list: HTMLElement;
   /** Under the floors: "Show all" (and, for visitors, the labels control). */
   readonly foot: HTMLElement;
   private allBtn: HTMLButtonElement;
 
-  constructor(host: HTMLElement) {
+  constructor(host: HTMLElement, editHost?: HTMLElement) {
+    this.host = host;
+    this.editHost = editHost;
     this.list = h('div', { class: 'floor-toggle__floors' });
     this.allBtn = h('button', { class: 'floor-toggle__all' }) as HTMLButtonElement;
     this.foot = h('div', { class: 'floor-toggle__foot' }, this.allBtn);
@@ -28,6 +32,10 @@ export class FloorToggle {
   }
 
   private render() {
+    const inMenu = !!this.editHost && store.mode === 'edit' && !store.readOnly;
+    const parent = inMenu ? this.editHost! : this.host;
+    if (this.el.parentElement !== parent) parent.append(this.el);
+    this.el.classList.toggle('floor-toggle--menu', inMenu);
     // Visitors read floors left to right as a row, lowest first; the editor's list is top floor first.
     const floors = store.map ? (store.readOnly ? store.floorsInOrder() : store.floorsInOrder().slice().reverse()) : [];
     this.el.hidden = floors.length < 2;

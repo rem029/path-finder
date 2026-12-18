@@ -8,7 +8,7 @@ import type { Block, Floor, MapData } from './types.ts';
 import { isConnector, TYPE_DEFAULTS } from './types.ts';
 import { cellTouchesFloor, floorContains } from './shape.ts';
 import { blockCellBounds, blockCellFull, blockCellTest, blockRotation, floorTrims, pointInPolygon, radiiOf, shapeOf, trimsTo, type Pt } from './blockShape.ts';
-import { buildingOf, floorsIn, floorWorldRect, fromSite } from './buildings.ts';
+import { buildingOf, buildingRotation, floorsIn, floorWorldRect, fromSite } from './buildings.ts';
 import { roomDoor } from './walls.ts';
 import { maskToRects } from './rects.ts';
 import { traceMask, type TracedComponent } from './trace.ts';
@@ -128,6 +128,7 @@ function analyzeFloor(floor: Floor, blocks: Block[], map?: MapData): FloorAnalys
   // 2. Site floor of a map with buildings: keep every building's footprint clear.
   if (map && map.buildings?.length && !buildingOf(map, floor)) {
     for (const bld of map.buildings) {
+      const axisAligned = buildingRotation(bld) % 90 === 0;
       for (const bf of floorsIn(map, bld.id)) {
         const r = floorWorldRect(map, bf);
         const sx0 = Math.max(0, Math.floor(r.x0));
@@ -137,12 +138,12 @@ function analyzeFloor(floor: Floor, blocks: Block[], map?: MapData): FloorAnalys
         const shapedFloor = !!bf.shape && bf.shape.kind !== 'grid';
         for (let sy = sy0; sy < sy1; sy++) {
           for (let sx = sx0; sx < sx1; sx++) {
-            if (!shapedFloor) {
+            if (axisAligned && !shapedFloor) {
               baseClear[sy][sx] = true;
             } else {
               const loc = fromSite(map, bf, sx + 0.5, sy + 0.5);
               const lx = Math.floor(loc.x), ly = Math.floor(loc.y);
-              if (lx >= 0 && ly >= 0 && lx < bf.gridW && ly < bf.gridH && cellTouchesFloor(bf, lx, ly)) {
+              if (lx >= 0 && ly >= 0 && lx < bf.gridW && ly < bf.gridH && (!shapedFloor || cellTouchesFloor(bf, lx, ly))) {
                 baseClear[sy][sx] = true;
               }
             }

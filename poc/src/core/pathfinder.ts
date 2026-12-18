@@ -1,6 +1,6 @@
 import { isConnector, isStartPoint, visitorRole } from './types.ts';
 import type { Block, BlockType, Floor, MapData } from './types.ts';
-import { blockSiteRect, buildingOf, floorPlacement, toSite } from './buildings.ts';
+import { blockSiteRect, buildingOf, floorPlacement, rotTrig, toSite } from './buildings.ts';
 import { floorContains } from './shape.ts';
 import { blockCellBounds, blockCellTest, blockCellTouch, isPlainBox, trimsTo } from './blockShape.ts';
 import { roomDoor } from './walls.ts';
@@ -288,11 +288,12 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
   const destContainer = buildingOf(map, gTo.floor)?.id ?? null;
   const destSite = blockSiteRect(map, gTo.floor, to);
   const sx0 = destSite.x0 - 1, sx1 = destSite.x1 + 1, sy0 = destSite.y0 - 1, sy1 = destSite.y1 + 1;
-  const gridMeta = new Array<{ x: number; y: number; turn: number; sameContainer: boolean }>(gridList.length);
+  const gridMeta = new Array<{ x: number; y: number; cos: number; sin: number; sameContainer: boolean }>(gridList.length);
   for (const g of gridList) {
     const p = floorPlacement(map, g.floor);
+    const { cos, sin } = rotTrig(p.rotation);
     gridMeta[g.index] = {
-      x: p.x, y: p.y, turn: p.turn,
+      x: p.x, y: p.y, cos, sin,
       sameContainer: (buildingOf(map, g.floor)?.id ?? null) === destContainer,
     };
   }
@@ -305,11 +306,8 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
       return Math.max(dx, dy) + (SQRT2 - 1) * Math.min(dx, dy);
     }
     const lx = x + 0.5, ly = y + 0.5;
-    let sx: number, sy: number;
-    if (meta.turn === 1) { sx = meta.x - ly; sy = meta.y + lx; }
-    else if (meta.turn === 2) { sx = meta.x - lx; sy = meta.y - ly; }
-    else if (meta.turn === 3) { sx = meta.x + ly; sy = meta.y - lx; }
-    else { sx = meta.x + lx; sy = meta.y + ly; }
+    const sx = meta.x + lx * meta.cos - ly * meta.sin;
+    const sy = meta.y + lx * meta.sin + ly * meta.cos;
     const dx = Math.max(sx0 - sx, 0, sx - sx1);
     const dy = Math.max(sy0 - sy, 0, sy - sy1);
     return Math.hypot(dx, dy);

@@ -472,6 +472,15 @@ body.is-dragging-block, body.is-dragging-block * { cursor: grabbing !important; 
 .block-btn__swatch--doorway { height: 8px; border-radius: 2px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.3); }
 .floor-switch { display: flex; align-items: center; gap: 4px; }
 .floor-switch__name { min-width: 84px; text-align: center; font-weight: 600; white-space: nowrap; }
+.floor-switch .floor-switch__name[aria-expanded="true"] { background: var(--bg-3); border-color: var(--line-strong); }
+.floor-switch__menu {
+  position: fixed; z-index: 60;
+  display: flex; flex-direction: column; min-width: 190px; max-width: min(260px, calc(100vw - 16px)); padding: 5px;
+  background: var(--bg-2); border: 1px solid var(--line-strong); border-radius: calc(var(--radius) + 2px);
+  box-shadow: 0 12px 32px var(--shadow);
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.floor-switch__menu[hidden] { display: none; }
 body.is-playing .palette { display: none; }
 
 /* ── Play mode panel ────────────────────────────────────── */
@@ -921,6 +930,16 @@ body.is-visitor .floor-toggle { top: calc((100% - var(--sheet-inset, 0px)) / 2);
   .floor-toggle { right: 6px; }
   .floor-toggle__name { max-width: 92px; }
 }
+.floor-toggle.floor-toggle--menu {
+  position: static; z-index: auto; top: auto; right: auto; bottom: auto; left: auto; transform: none;
+  padding: 0; max-height: none; overflow: visible;
+  background: none; backdrop-filter: none; -webkit-backdrop-filter: none;
+  border: 0; border-radius: 0; box-shadow: none;
+}
+.floor-toggle--menu .floor-toggle__name { max-width: none; }
+/* The menu grows up from the bar: keep "Show all" space reserved so rows don't jump under the pointer when it appears. */
+.floor-toggle--menu .floor-toggle__foot[hidden], .floor-toggle--menu .floor-toggle__all[hidden] { display: block; visibility: hidden; }
+.floor-toggle--menu .floor-toggle__all { width: 100%; }
 
 /* Scene labels with a logo */
 .scene-tag--img { display: inline-flex; align-items: center; gap: 5px; padding-left: 2px; }

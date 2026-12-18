@@ -1,6 +1,6 @@
 # 05 · Place and turn blocks: drag from the bar, quick actions, any-angle rotation, automatic doorways
 
-Status: In progress. Steps 1–4 built 2026-12-18 (bounds, block rotation, rotate gizmo `E`, floating bottom bar with Draw / Drag). On phones the bar wraps to two rows so Move, Scale and Rotate stay in view. Deviation: `turn` on triangles and hexagons is kept (it orients the shape inside its box) and `rotation` turns the whole block on top of it; converting `turn` to `rotation` would break triangles where w ≠ h.
+Status: In progress. Steps 1–5 built 2026-12-18 (bounds, block rotation, rotate gizmo `E`, floating bottom bar with Draw / Drag, building rotation). On phones the bar wraps to two rows so Move, Scale and Rotate stay in view. In the editor the floor list (with the eyes) opens from the floor name in the bar instead of floating over the scene; Play and the visitor page keep it as before. Step 5: a building turns around its centre (Rotation field, Turn 90°, rotate gizmo), and x, y stays the top-left of its turned footprint, as with `turn` before; a half-cell tie rounds so four 90° turns come back to the start. Deviation: `turn` on triangles and hexagons is kept (it orients the shape inside its box) and `rotation` turns the whole block on top of it; converting `turn` to `rotation` would break triangles where w ≠ h.
 
 ## Goal
 

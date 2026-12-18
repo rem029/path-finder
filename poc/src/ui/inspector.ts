@@ -1,5 +1,5 @@
 import { store } from '../core/store.ts';
-import { buildingOf } from '../core/buildings.ts';
+import { buildingOf, buildingRotation } from '../core/buildings.ts';
 import type { Block, BlockGroup, BlockShape, BlockType, Direction } from '../core/types.ts';
 import { BLOCK_SHAPES, blockCellBounds, blockRotation, floorTrims, normalizeRotation, radiiOf, shapeOf } from '../core/blockShape.ts';
 import { CATEGORY_PRESETS, MAX_INFO_ROWS, TYPE_DEFAULTS, hasDetails, imageUrl, isConnector, isPlace, isPoint, isStartPoint, logoSrc, safeUrl, visitorRole, visitorUrl } from '../core/types.ts';
@@ -901,6 +901,30 @@ export class Inspector {
     const titleEl = h('strong', { text: b.name });
     this.bound.push({ el: titleEl, refresh: () => { const cur = store.building(id); if (cur) titleEl.textContent = cur.name; } });
 
+    const rotField = this.bind(numberField(
+      'Rotation',
+      () => buildingRotation(get()),
+      (v) => {
+        const next = normalizeRotation(store.rotateSnap ? Math.round(v / 15) * 15 : v);
+        if (next !== buildingRotation(get())) store.rotateBuilding(id, next, `brot:${id}`);
+      },
+      { min: -180, max: 180, step: store.rotateSnap ? 15 : 0.5, unit: '°' },
+    ));
+    const rotControls = h('div', { class: 'field' },
+      h('span', { class: 'field__label' }),
+      h('div', { class: 'field__control btn-row' },
+        h('button', {
+          class: 'btn btn--sm', type: 'button', title: 'Turn 90° clockwise',
+          onclick: () => store.rotateBuilding(id, buildingRotation(get()) + 90),
+        }, icon('rotate'), 'Turn 90°'),
+        h('label', { class: 'toggle toggle--inline', title: 'Snap to 15° steps' },
+          h('input', {
+            type: 'checkbox', checked: store.rotateSnap,
+            onchange: (e: Event) => store.setRotateSnap((e.target as HTMLInputElement).checked),
+          }),
+          h('span', { class: 'toggle__track' }),
+          h('span', { text: 'Snap' }))));
+
     return h('div', { class: 'panel__body' },
       h('div', { class: 'insp-header' }, icon('building', 'icon icon--lg'),
         h('div', { class: 'insp-header__text' }, titleEl, h('span', { class: 'muted', text: `Building · ${floorText}` }))),
@@ -911,12 +935,8 @@ export class Inspector {
         this.bind(pairField('Position',
           numberField('X', () => get().x, (v) => store.patchBuilding(id, { x: v }, `bx:${id}`), { min: -2000, max: 2000 }),
           numberField('Y', () => get().y, (v) => store.patchBuilding(id, { y: v }, `by:${id}`), { min: -2000, max: 2000 }))),
-        this.bind(segmented<'0' | '1' | '2' | '3'>('Turn', [
-          { value: '0', label: '0°' },
-          { value: '1', label: '90°' },
-          { value: '2', label: '180°' },
-          { value: '3', label: '270°' },
-        ], () => String(get().turn ?? 0) as '0' | '1' | '2' | '3', (v) => store.patchBuilding(id, { turn: Number(v) }))),
+        rotField,
+        rotControls,
         this.bind(numberField('Elevation', () => get().elevation ?? 0,
           (v) => store.patchBuilding(id, { elevation: v }, `belev:${id}`), { min: -50, max: 500, step: 0.5, unit: 'm' })),
         h('div', { class: 'field' },

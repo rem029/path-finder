@@ -327,7 +327,7 @@ export class MapView {
     const p = floorPlacement(store.map!, floor);
     const group = new THREE.Group();
     group.position.set(p.x, p.elevation, p.y);
-    group.rotation.y = (-p.turn * Math.PI) / 2;
+    group.rotation.y = (-p.rotation * Math.PI) / 180;
     group.userData.floorId = floor.id;
     this.root.add(group);
     group.updateWorldMatrix(true, false);
