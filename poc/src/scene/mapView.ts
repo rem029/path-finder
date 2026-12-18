@@ -3,7 +3,7 @@ import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { maskToRects } from '../core/rects.ts';
 import { holeRadii, shapeOutline, shapeRadii } from '../core/shape.ts';
-import { blockOutline, isPlainBox, pointInPolygon, polygonArea, trimsTo } from '../core/blockShape.ts';
+import { blockCellBounds, blockOutline, blockRotation, isPlainBox, pointInPolygon, polygonArea, trimsTo } from '../core/blockShape.ts';
 import type { FloorShape } from '../core/types.ts';
 import { store } from '../core/store.ts';
 import { buildingOf, floorPlacement, floorsIn, storeyHeight } from '../core/buildings.ts';
@@ -121,6 +121,8 @@ export class MapView {
   private selectedIds = new Set<string>();
   /** Floor outline colour under the map's theme (the active floor is highlighted in the editor). */
   private outlineColor = '#5a5f6a';
+  /** Tint and outline for walkways while editing: the editor's own blue, the same in every theme. */
+  private readonly walkwayAccent = '#4c9bff';
   /** In play mode, floors not on the route are dimmed. */
   routeFloors: Set<string> | null = null;
   /** In play mode with a route, only these blocks keep their labels. */
@@ -282,11 +284,11 @@ export class MapView {
     const map = store.map;
     if (!map) return;
 
+    const t = themeOf(map.settings.theme);
     for (const floor of map.floors) this.buildFloor(floor);
     for (const block of map.blocks) this.buildBlock(block);
     for (const floor of map.floors) this.buildFloorWalls(floor);
     this.buildLinks();
-    const t = themeOf(map.settings.theme);
     this.highlightMat.color.set(contrast(t.primary, t.ground) >= 3 ? t.primary : t.secondary);
     // Meshes were rebuilt: re-attach the outline to the new one.
     const hl = this.highlightId;
@@ -302,6 +304,8 @@ export class MapView {
     this.extraEdges = [];
     this.blockMeshes.forEach((m) => {
       (m.material as THREE.Material).dispose();
+      const we = m.userData.walkwayEdges as THREE.LineSegments | undefined;
+      if (we) (we.material as THREE.Material).dispose();
       if (m.userData.edges) { m.geometry.dispose(); (m.userData.edges as THREE.BufferGeometry).dispose(); }
     });
     this.floors.forEach((f) => {
@@ -323,7 +327,7 @@ export class MapView {
     const p = floorPlacement(store.map!, floor);
     const group = new THREE.Group();
     group.position.set(p.x, p.elevation, p.y);
-    group.rotation.y = (-p.turn * Math.PI) / 2;
+    group.rotation.y = (-p.rotation * Math.PI) / 180;
     group.userData.floorId = floor.id;
     this.root.add(group);
     group.updateWorldMatrix(true, false);
@@ -401,8 +405,9 @@ export class MapView {
     const floor = this.floors.get(b.floorId);
     if (!floor) return;
     const flat = b.type === 'walkway';
+    const baseColor = blockColor(themeOf(store.map?.settings.theme), b.type, b.color);
     const mat = new THREE.MeshStandardMaterial({
-      color: blockColor(themeOf(store.map?.settings.theme), b.type, b.color),
+      color: baseColor,
       roughness: flat ? 1 : 0.75,
       metalness: 0,
     });
@@ -411,7 +416,14 @@ export class MapView {
     if (isConnector(b.type)) {
       const tex = pattern(b.type).clone();
       // Extruded shapes carry UVs in cells already; the unit box needs the repeat.
-      if (shaped) tex.repeat.set(1, 1); else tex.repeat.set(b.w, b.h);
+      if (shaped) {
+        tex.repeat.set(1, 1);
+        const deg = blockRotation(b);
+        if (deg) {
+          tex.center.set(b.w / 2, b.h / 2);
+          tex.rotation = (deg * Math.PI) / 180;
+        }
+      } else tex.repeat.set(b.w, b.h);
       tex.needsUpdate = true;
       mat.map = tex;
     }
@@ -427,7 +439,15 @@ export class MapView {
     mesh.scale.set(b.w, b.height, b.h);
     mesh.castShadow = !flat;
     mesh.receiveShadow = true;
-    mesh.userData = { blockId: b.id, floorId: b.floorId, edges: shaped?.edges, center: shaped?.center };
+    let walkwayEdges: THREE.LineSegments | undefined;
+    if (flat && !store.readOnly) {
+      const edgeMat = new THREE.LineBasicMaterial({ color: this.walkwayAccent, transparent: true });
+      if (fshape && trimsTo(b, floorData)) clipToShape(edgeMat, fshape, floor.inv);
+      walkwayEdges = new THREE.LineSegments(shaped?.edges ?? UNIT_EDGES, edgeMat);
+      walkwayEdges.position.y = 0.002 / Math.max(b.height, 0.01);
+      mesh.add(walkwayEdges);
+    }
+    mesh.userData = { blockId: b.id, floorId: b.floorId, edges: shaped?.edges, center: shaped?.center, baseColor, walkwayEdges };
     floor.group.add(mesh);
     this.blockMeshes.set(b.id, mesh);
 
@@ -456,7 +476,14 @@ export class MapView {
     const label = this.labels.get(blockId);
     if (!mesh || !label) return;
     const [cu, cv] = (mesh.userData.center as [number, number] | undefined) ?? [0.5, 0.5];
-    label.position.set(mesh.position.x + mesh.scale.x * cu, mesh.scale.y + 0.25, mesh.position.z + mesh.scale.z * cv);
+    const lx = mesh.scale.x * cu, lz = mesh.scale.z * cv;
+    const phi = mesh.rotation.y;
+    const cos = Math.cos(phi), sin = Math.sin(phi);
+    label.position.set(
+      mesh.position.x + lx * cos + lz * sin,
+      mesh.scale.y + 0.25,
+      mesh.position.z - lx * sin + lz * cos,
+    );
   }
 
   private buildLinks() {
@@ -522,6 +549,15 @@ export class MapView {
           child.visible = !(blk && store.isHiddenInEditor(blk));
           if (blk?.type === 'wall') {
             child.scale.y = cutaway ? Math.min(blk.height, WALL_CUTAWAY_HEIGHT) : blk.height;
+          }
+          if (blk?.type === 'walkway') {
+            const base = child.userData.baseColor as string;
+            (child.material as THREE.MeshStandardMaterial).color.set(editing ? mix(base, this.walkwayAccent, 0.35) : base);
+            const we = child.userData.walkwayEdges as THREE.LineSegments | undefined;
+            if (we) {
+              we.visible = editing;
+              if (editing) this.fade(we.material as THREE.Material, dim ? DIM_OPACITY : 0.75, false);
+            }
           }
           this.fade(child.material as THREE.Material, dim ? DIM_OPACITY : 1);
           child.castShadow = !dim && child.scale.y > 0.1;
@@ -698,8 +734,9 @@ function footprintSlab(floor: Floor): THREE.BufferGeometry {
   const mask = Array.from({ length: floor.gridH }, () => Array<boolean>(floor.gridW).fill(false));
   for (const b of store.map?.blocks ?? []) {
     if (b.floorId !== floor.id) continue;
-    for (let y = Math.max(0, b.y); y < Math.min(floor.gridH, b.y + b.h); y++) {
-      for (let x = Math.max(0, b.x); x < Math.min(floor.gridW, b.x + b.w); x++) mask[y][x] = true;
+    const { x0, y0, x1, y1 } = blockCellBounds(b);
+    for (let y = Math.max(0, y0); y < Math.min(floor.gridH, y1); y++) {
+      for (let x = Math.max(0, x0); x < Math.min(floor.gridW, x1); x++) mask[y][x] = true;
     }
   }
   const parts = maskToRects(mask).map((r) =>
@@ -748,11 +785,13 @@ function shapedBlock(b: Block, floor: Floor | null | undefined) {
   const shape = new THREE.Shape(ring(outer));
   for (const hole of holes) shape.holes.push(new THREE.Path(ring(hole).reverse()));
   const geometry = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments: 1 })
-    .rotateX(Math.PI / 2)
-    .scale(1 / b.w, 1, 1 / b.h);
+    .rotateX(Math.PI / 2);
   // rotateX(+90°) maps the extrusion to y ∈ [0, -1]: lift it back onto the floor.
   geometry.translate(0, 1, 0);
-  return { geometry, edges: new THREE.EdgesGeometry(geometry, 25), center: labelPoint(outer, b) };
+  // Compute edges in true cell proportions before normalising so narrow turned blocks keep every corner edge.
+  const edges = new THREE.EdgesGeometry(geometry, 25).scale(1 / b.w, 1, 1 / b.h);
+  geometry.scale(1 / b.w, 1, 1 / b.h);
+  return { geometry, edges, center: labelPoint(outer, b) };
 }
 
 /** A point well inside the outline (as fractions of the block), for its label: the centroid, else the inside cell centre nearest to it. */
@@ -767,8 +806,9 @@ function labelPoint(pts: [number, number][], b: Block): [number, number] {
   let x = cx / (3 * a), y = cy / (3 * a);
   if (!pointInPolygon(pts, x, y)) {
     let best = Infinity;
-    for (let j = 0; j < b.h; j++) for (let i = 0; i < b.w; i++) {
-      const px = b.x + i + 0.5, py = b.y + j + 0.5, d = Math.hypot(px - x, py - y);
+    const { x0, y0, x1, y1 } = blockCellBounds(b);
+    for (let gy = y0; gy < y1; gy++) for (let gx = x0; gx < x1; gx++) {
+      const px = gx + 0.5, py = gy + 0.5, d = Math.hypot(px - x, py - y);
       if (d < best && pointInPolygon(pts, px, py)) { best = d; x = px; y = py; }
     }
   }

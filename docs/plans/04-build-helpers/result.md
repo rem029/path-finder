@@ -41,3 +41,20 @@ Plan: [plan.md](plan.md). Demo: "Demo build helpers", `/v/demo-build-helpers` (b
 - Answers to the open questions: walkway on walkway is left alone; Tidy works on the active floor only;
   obstacles on walkway are not gaps.
 - Hiding a type deselects those blocks. Drawing a hidden type shows it again.
+
+## Follow-up (2026-12-18)
+
+- **One traced walkway per connected area.** Both Tidy walkways and the shop-ring Fill now merge plain
+  walkways and bare floor into a single seamless walkway block per 4-connected walkable area (`src/core/trace.ts`),
+  with interior cutouts stored in `Block.holes` (0..1 box fractions like `points`; `validate.ts` allows up to
+  200 holes and 2000 points per loop; `db.ts` rounds points and holes to `1e-6`).
+- **Kept-clear cells.** Fill and Tidy now leave three zones bare (and trim existing walkway out of them):
+  1. **Building footprints** on site floors (all site cells under any building's floors, respecting quarter turns).
+  2. **Walled room margins** (the 1-cell ring outside rooms with `walls: true`, except their door threshold cells
+     picked by `roomDoor` against the upcoming walkable mask).
+  3. **Floor edge strip** (a 1-cell strip along the floor's outer edge).
+- **Plain vs kept walkways.** Unnamed, ungrouped, unrotated plain-rectangle walkways (and traced cell-corner custom
+  walkways from an earlier Tidy) with no visitor details are merged and re-traced, reusing the id of the largest
+  overlapping plain walkway per component. Named, grouped or detailed walkways stay separate; when trimmed, each
+  remaining area becomes one traced shape that keeps the block (name, link, details). Rotated and curved
+  walkways are still left alone. Already-tidy floors make no edit (no undo entry).

@@ -24,6 +24,7 @@ export class Toolbar {
   private loadMap: (id: string) => Promise<void>;
   private maps: MapSummary[] = [];
   private toolBtns = new Map<Tool, HTMLButtonElement>();
+  private snapBtn!: HTMLButtonElement;
   private playBtn!: HTMLButtonElement;
   private undoBtn!: HTMLButtonElement;
   private redoBtn!: HTMLButtonElement;
@@ -49,6 +50,7 @@ export class Toolbar {
     this.build();
     store.on('tool', () => this.syncTools());
     store.on('mode', () => this.syncTools());
+    store.on('view', () => this.syncTools());
     store.on('history', () => this.syncHistory());
     store.on('save', () => this.syncStatus());
     store.on('map', () => (this.mapBtn.querySelector('.map-btn__name')!.textContent = store.map?.name || 'Untitled map'));
@@ -74,6 +76,15 @@ export class Toolbar {
       this.toolBtns.set(t, b);
       return b;
     };
+
+    this.snapBtn = h('button', {
+      class: 'tool-btn tool-btn--snap',
+      type: 'button',
+      title: 'Snap to 15° (hold Shift to switch while turning)',
+      'aria-label': 'Snap to 15°',
+      text: '15°',
+      onclick: () => store.setRotateSnap(!store.rotateSnap),
+    }) as HTMLButtonElement;
 
     this.playBtn = h('button', {
       class: 'play-btn', title: 'Play: test wayfinding (Ctrl+P)',
@@ -104,7 +115,9 @@ export class Toolbar {
         h('div', { class: 'tool-group', role: 'toolbar', 'aria-label': 'Transform tools' },
           tool('hand', 'hand', 'Hand: pan the view', 'Q'),
           tool('move', 'move', 'Move', 'W'),
-          tool('scale', 'scale', 'Scale', 'R')),
+          tool('scale', 'scale', 'Scale', 'R'),
+          tool('rotate', 'rotate', 'Rotate', 'E')),
+        this.snapBtn,
       ),
       h('div', { class: 'topbar__center' }, this.playBtn),
       h('div', { class: 'topbar__right' },
@@ -393,6 +406,9 @@ export class Toolbar {
       b.classList.toggle('is-active', !play && store.tool === t);
       b.disabled = play;
     });
+    this.snapBtn.hidden = play || store.tool !== 'rotate';
+    this.snapBtn.classList.toggle('is-active', store.rotateSnap);
+    this.snapBtn.setAttribute('aria-pressed', String(store.rotateSnap));
     this.playBtn.classList.toggle('is-playing', play);
     this.playBtn.replaceChildren(icon(play ? 'stop' : 'play'), h('span', { class: 'play-btn__label', text: play ? 'Stop' : 'Play' }));
     this.playBtn.setAttribute('aria-label', play ? 'Stop wayfinding' : 'Play: test wayfinding');

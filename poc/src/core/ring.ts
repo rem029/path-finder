@@ -1,6 +1,6 @@
 import type { Block, Floor } from './types.ts';
 import { shapeOutline } from './shape.ts';
-import { blockCellTest, type Pt } from './blockShape.ts';
+import { blockCellBounds, blockCellTest, type Pt } from './blockShape.ts';
 
 /**
  * Shop ring layout: a band along the floor's smooth outline, cut into curved shops (like a mall
@@ -115,8 +115,9 @@ export function ringShops(floor: Floor, existing: Block[], opts: RingOptions): R
   for (const b of existing) {
     if (b.type === 'walkway' || b.type === 'kiosk' || b.type === 'marker') continue;
     const covers = blockCellTest(b, floor);
+    const { x0, y0, x1, y1 } = blockCellBounds(b);
     const ss: number[] = [];
-    for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) {
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       if (!covers(x, y)) continue;
       const { s, dist } = path.locate(x + 0.5, y + 0.5);
       if (dist <= depth + 0.5) ss.push((((s - start) % L) + L) % L);

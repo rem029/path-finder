@@ -38,7 +38,7 @@ export function demoRiversideCampus(): MapData {
   const buildings: Building[] = [northTower, southTower, arcade];
 
   // ── Floors.
-  const site: Floor = { id: randomUUID(), name: 'Site', level: 0, gridW: SITE_W, gridH: SITE_H, visible: true, buildingId: null };
+  const site: Floor = { id: randomUUID(), name: 'Site', level: 0, gridW: SITE_W, gridH: SITE_H, visible: true };
 
   const ntG: Floor = { id: randomUUID(), name: 'G', level: 0, gridW: 20, gridH: 16, visible: true, buildingId: northTower.id, walls: true };
   const nt1: Floor = { id: randomUUID(), name: '1F', level: 1, gridW: 20, gridH: 16, visible: true, buildingId: northTower.id, walls: true };

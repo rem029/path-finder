@@ -11,8 +11,9 @@ export function runTidy(floorId: string | null) {
   const r = store.tidyWalkways(floorId);
   if (!r) return;
   const parts: string[] = [];
-  if (r.added) parts.push(`Filled ${plural(r.filled, 'bare cell')} with ${plural(r.added, 'walkway')}`);
-  if (r.cut) parts.push(`trimmed ${plural(r.cut, 'walkway')} under other blocks`);
+  if (r.filled) parts.push(`Filled ${plural(r.filled, 'cell')}`);
+  if (r.cut) parts.push(`trimmed ${plural(r.cut, 'overlapping walkway')}`);
+  if (r.merged) parts.push(`merged into ${plural(r.merged, 'walkway')}`);
   if (r.skipped.length) parts.push(`left ${r.skipped.map((b) => b.label || 'a shaped walkway').join(', ')} as drawn (shaped)`);
   if (r.unreachable.length) {
     const names = r.unreachable.slice(0, 3).map((b) => b.label || 'Unnamed').join(', ');
@@ -62,9 +63,9 @@ export class TidyBadge {
     const show = !!c && (c.gaps > 0 || c.overlaps > 0);
     this.el.hidden = !show;
     if (!show) { this.preview(false); return; }
-    const parts = [c.gaps ? `${c.gaps} bare cells` : '', c.overlaps ? `${c.overlaps} under blocks` : ''].filter(Boolean);
+    const parts = [c.gaps ? `${c.gaps} bare cells` : '', c.overlaps ? `${c.overlaps} overlapping` : ''].filter(Boolean);
     this.el.replaceChildren(icon('walk'), h('span', { text: parts.join(' · ') }), h('strong', { text: 'Tidy' }), h('kbd', { text: 'T' }));
-    this.el.title = 'Tidy walkways: fill bare floor with walkway and trim walkway hidden under rooms, obstacles, stairs and escalators (T)';
+    this.el.title = 'Tidy walkways: fill bare floor with walkway and trim walkway that overlaps rooms, obstacles, stairs, escalators or other walkway (T)';
     this.el.setAttribute('aria-label', `Tidy walkways: ${parts.join(', ')} cells`);
     if (this.hovering) this.view.showWalkwayPreview(id, c);
   }

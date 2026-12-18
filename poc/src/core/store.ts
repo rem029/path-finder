@@ -3,13 +3,16 @@ import { Emitter } from './emitter.ts';
 import type { RouteResult } from './pathfinder.ts';
 import type { Block, BlockGroup, BlockType, Building, Floor, MapData } from './types.ts';
 import { TYPE_DEFAULTS, isConnector, isPoint } from './types.ts';
-import { blockSiteRect, buildingOf, floorElevation as calcFloorElevation, floorsIn as containerFloors, floorWorldRect, fromSite } from './buildings.ts';
-import { checkWalkways, gapRects, type WalkwayCheck } from './walkways.ts';
+import { blockSiteRect, buildingCentre, buildingOf, floorCoversSitePoint, floorElevation as calcFloorElevation, floorPlacement, floorsIn as containerFloors, floorWorldRect, fromSite, placeAroundCentre } from './buildings.ts';
+import { applyTidyPlan, checkWalkways, gapWalkways, planTidyFloor, type WalkwayCheck } from './walkways.ts';
 import { unreachablePlaces } from './pathfinder.ts';
-import type { PickableShape } from './blockShape.ts';
+import { blockCellBounds, blockRotation, normalizeRotation, type PickableShape } from './blockShape.ts';
 import { ringShops, type RingOptions } from './ring.ts';
+import { doorwayOnWall } from './walls.ts';
 
-export type Tool = 'hand' | 'move' | 'scale' | 'draw';
+export type Tool = 'hand' | 'move' | 'scale' | 'rotate' | 'draw';
+export type DrawPreset = 'walledRoom' | null;
+export type PlaceMode = 'draw' | 'drag';
 export type Mode = 'edit' | 'play';
 export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error';
 /** One block, several blocks (same floor), a group (acts like its blocks), a floor, or a building. */
@@ -52,14 +55,18 @@ export const SHOW_TYPES: { key: string; label: string; types: BlockType[] }[] = 
   { key: 'marker', label: 'Markers', types: ['marker'] },
 ];
 const HIDDEN_TYPES = 'wayfinder:hidden-types';
+const ROTATE_SNAP = 'wayfinder:rotateSnap';
+const PLACE_MODE = 'wayfinder:placeMode';
 
 /** What Tidy walkways did, for the toast. */
 export interface TidyResult {
-  /** Gap cells filled, and the walkway blocks added for them. */
+  /** Gap cells filled, and the walkway blocks produced for plain walkways. */
   filled: number;
   added: number;
   /** Walkways cut back (or removed when nothing was left). */
   cut: number;
+  /** Number of traced walkways plain walkways were merged into (0 when not merged). */
+  merged: number;
   /** Walkways with a drawn outline that overlap but were left alone. */
   skipped: Block[];
   /** Places on the floor that still can't be walked to. */
@@ -74,8 +81,14 @@ const CLIP_PROPS = 'wayfinder:clip-props';
 const readClip = <T,>(key: string): T | null => {
   try { return JSON.parse(localStorage.getItem(key) ?? 'null') as T | null; } catch { return null; }
 };
+const readPlaceMode = (): PlaceMode => {
+  try {
+    const v = localStorage.getItem(PLACE_MODE);
+    return v === 'drag' || v === '"drag"' ? 'drag' : 'draw';
+  } catch { return 'draw'; }
+};
 /** Properties copied by "Copy properties": the look and outline, not the name, place or size. */
-const PROP_KEYS = ['color', 'height', 'shape', 'radius', 'turn', 'fit', 'points', 'categoryId'] as const;
+const PROP_KEYS = ['color', 'height', 'shape', 'radius', 'turn', 'fit', 'points', 'holes', 'categoryId'] as const;
 /** Added by "Copy with details": what visitors read on the card (not the name or link name). */
 const DETAIL_KEYS = ['brand', 'description', 'imageId', 'logo', 'photos', 'info', 'url', 'visitor', 'notice'] as const;
 const EMPTY_DETAILS: Partial<Block> = { brand: '', description: '', imageId: null, logo: null, photos: [], info: undefined, url: null, visitor: undefined, notice: undefined };
@@ -108,6 +121,87 @@ function pruneGroups(m: MapData) {
   for (const g of m.settings.groups) if (g.parentId && !used.has(g.parentId)) g.parentId = null;
 }
 
+/**
+ * Finds the closest-in-elevation floor of another container covering a doorway's site centre and
+ * prepares the linked copy to add there, or returns null when no eligible floor covers that spot.
+ */
+function planDoorwayOtherSide(map: MapData, blockId: string, maxElevDiff = Infinity): { targetId: string; linkId: string; copy: Block } | null {
+  const src = map.blocks.find((b) => b.id === blockId);
+  const srcFloor = src ? map.floors.find((f) => f.id === src.floorId) : null;
+  if (!src || !srcFloor || src.type !== 'doorway') return null;
+
+  const rect = blockSiteRect(map, srcFloor, src);
+  const cx = (rect.x0 + rect.x1) / 2;
+  const cy = (rect.y0 + rect.y1) / 2;
+  const srcContainer = buildingOf(map, srcFloor)?.id ?? null;
+  const srcElev = calcFloorElevation(map, srcFloor);
+
+  const linkedDoorFloors = new Set<string>();
+  if (src.linkId) {
+    for (const b of map.blocks) {
+      if (b.type === 'doorway' && b.linkId === src.linkId) linkedDoorFloors.add(b.floorId);
+    }
+  }
+
+  let target: Floor | null = null;
+  let bestDiff = Infinity;
+  for (const f of map.floors) {
+    if ((buildingOf(map, f)?.id ?? null) === srcContainer) continue;
+    if (linkedDoorFloors.has(f.id)) continue;
+    if (!floorCoversSitePoint(map, f, cx, cy)) continue;
+    const diff = Math.abs(calcFloorElevation(map, f) - srcElev);
+    if (diff <= maxElevDiff && diff < bestDiff) { bestDiff = diff; target = f; }
+  }
+  if (!target) return null;
+
+  const srcRot = floorPlacement(map, srcFloor).rotation;
+  const targetRot = floorPlacement(map, target).rotation;
+  let rawW = src.w;
+  let rawH = src.h;
+  if (srcRot % 90 === 0 && targetRot % 90 === 0) {
+    const a = fromSite(map, target, rect.x0, rect.y0);
+    const c = fromSite(map, target, rect.x1, rect.y1);
+    rawW = Math.abs(a.x - c.x);
+    rawH = Math.abs(a.y - c.y);
+  } else if (((srcRot - targetRot) % 180 + 180) % 180 === 90) {
+    rawW = src.h;
+    rawH = src.w;
+  }
+  const w = Math.max(1, Math.min(target.gridW, Math.round(rawW)));
+  const h = Math.max(1, Math.min(target.gridH, Math.round(rawH)));
+  const centre = fromSite(map, target, cx, cy);
+  const x = Math.max(0, Math.min(target.gridW - w, Math.round(centre.x - w / 2)));
+  const y = Math.max(0, Math.min(target.gridH - h, Math.round(centre.y - h / 2)));
+
+  const linkId = src.linkId ?? uid();
+  const { groupId: _groupId, ...base } = src;
+  const copy: Block = {
+    ...base,
+    id: uid(),
+    floorId: target.id,
+    linkId,
+    slug: null,
+    x, y, w, h,
+  };
+  return { targetId: target.id, linkId, copy };
+}
+
+/**
+ * Mutates `map` (inside an update) to create the matching doorway on the other side and link both.
+ * `maxElevDiff` (metres) limits it to floors at about the same height (auto-link of a newly drawn doorway).
+ */
+function addDoorwayOtherSideIn(map: MapData, blockId: string, maxElevDiff = Infinity): string | null {
+  const plan = planDoorwayOtherSide(map, blockId, maxElevDiff);
+  if (!plan) return null;
+  const live = map.blocks.find((b) => b.id === blockId);
+  if (live) live.linkId = plan.linkId;
+  map.blocks.push(plan.copy);
+  return plan.targetId;
+}
+
+/** True when a patch changes where a block sits (so a building doorway must be put back on its wall). */
+const movesBlock = (p: Partial<Block>) => ['x', 'y', 'w', 'h', 'rotation', 'type', 'floorId'].some((k) => k in p);
+
 const HISTORY_LIMIT = 100;
 const COALESCE_MS = 800;
 
@@ -119,8 +213,12 @@ class Store extends Emitter<Events> {
   selection: Selection = null;
   tool: Tool = 'move';
   drawType: BlockType = 'room';
+  /** Add-block menu preset applied on top of drawType. */
+  drawPreset: DrawPreset = null;
   /** Outline given to newly drawn blocks. */
   drawShape: PickableShape = 'rect';
+  /** How the bottom bar places blocks: draw a box on the floor, or drag from the bar. */
+  placeMode: PlaceMode = readPlaceMode();
   mode: Mode = 'edit';
   saveStatus: SaveStatus = 'saved';
   saveError = '';
@@ -131,6 +229,8 @@ class Store extends Emitter<Events> {
   publishId: string | null = null;
   /** Show filter (editor only, saved per browser): block types not drawn or pickable while editing. */
   hiddenTypes = new Set<BlockType>(readClip<BlockType[]>(HIDDEN_TYPES) ?? []);
+  /** Editor rotation snap (saved per browser): true = 15° steps in the inspector and rotate gizmo; false = 0.5° free. */
+  rotateSnap: boolean = readClip<boolean>(ROTATE_SNAP) ?? true;
 
   private undoStack: string[] = [];
   private redoStack: string[] = [];
@@ -177,14 +277,13 @@ class Store extends Emitter<Events> {
   floorsIn(buildingId: string | null): Floor[] {
     return this.map ? containerFloors(this.map, buildingId) : [];
   }
-  /** Floor name for pickers: plain name when the map has no buildings, else "<Building or Site> · <Floor>". */
+  /** Floor name for pickers: the floor's own name, with its building in front for floors inside a building ("North Tower · 2F"). */
   floorTitle(floorId: string | null): string {
     const f = this.floor(floorId);
     if (!f || !this.map) return '';
-    if (!this.buildings().length) return f.name;
     const b = buildingOf(this.map, f);
-    if (!b && f.name === 'Site') return f.name;
-    return `${b ? b.name : 'Site'} · ${f.name}`;
+    // Floors on the site keep their own name ("Site", "G · Theme park"); building floors get the building's.
+    return b ? `${b.name} · ${f.name}` : f.name;
   }
   floor(id: string | null) {
     return this.map?.floors.find((f) => f.id === id) ?? null;
@@ -372,8 +471,27 @@ class Store extends Emitter<Events> {
     this.emit('tool', this.tool);
   }
 
-  setTool(tool: Tool, drawType?: BlockType) {
-    if (drawType) this.drawType = drawType;
+  setDrawType(type: BlockType, preset: DrawPreset = null) {
+    const nextPreset = type === 'room' ? preset : null;
+    if (this.drawType === type && this.drawPreset === nextPreset) return;
+    this.drawType = type;
+    this.drawPreset = nextPreset;
+    this.emit('tool', this.tool);
+  }
+
+  setPlaceMode(mode: PlaceMode) {
+    if (this.placeMode === mode) return;
+    this.placeMode = mode;
+    try { localStorage.setItem(PLACE_MODE, mode); } catch { /* ignore */ }
+    if (mode === 'drag' && this.tool === 'draw') this.tool = 'move';
+    this.emit('tool', this.tool);
+  }
+
+  setTool(tool: Tool, drawType?: BlockType, drawPreset: DrawPreset = null) {
+    if (drawType) {
+      this.drawType = drawType;
+      this.drawPreset = drawType === 'room' ? drawPreset : null;
+    }
     this.tool = tool;
     this.emit('tool', tool);
   }
@@ -433,14 +551,33 @@ class Store extends Emitter<Events> {
   }
 
   // ── Domain actions ───────────────────────────────────────
+  /** Keeps doorways on building floors hugging their nearest wall, with no free rotation. */
+  private snapDoorways(m: MapData, ids: string[]) {
+    const set = new Set(ids);
+    for (const b of m.blocks) {
+      if (!set.has(b.id) || b.type !== 'doorway') continue;
+      const floor = m.floors.find((f) => f.id === b.floorId);
+      if (!floor || !buildingOf(m, floor)) continue;
+      const spot = doorwayOnWall(floor, b);
+      if (!spot) continue;
+      b.x = spot.x;
+      b.y = spot.y;
+      b.w = spot.w;
+      b.h = spot.h;
+      delete b.rotation;
+    }
+  }
+
   addBlock(type: BlockType, floorId: string, x: number, y: number, w: number, h: number): Block {
     const d = TYPE_DEFAULTS[type];
+    const walledRoom = type === 'room' && this.drawPreset === 'walledRoom';
     const count = this.map!.blocks.filter((b) => b.type === type).length + 1;
     const block: Block = {
       id: uid(), floorId, type, x, y, w, h,
-      height: d.height, color: d.color,
+      height: walledRoom ? 0.1 : d.height, color: d.color,
       label: type === 'walkway' ? '' : `${d.label} ${count}`,
       linkId: null, direction: 'both',
+      ...(walledRoom ? { walls: true } : {}),
       ...(this.drawShape !== 'rect' && !isPoint(type) ? { shape: this.drawShape } : {}),
     };
     if (this.hiddenTypes.has(type)) {
@@ -452,9 +589,20 @@ class Store extends Emitter<Events> {
         this.setHiddenTypes(next);
       }
     }
-    this.update((m) => m.blocks.push(block));
+    this.update((m) => {
+      m.blocks.push(block);
+      if (type === 'doorway') {
+        const floor = m.floors.find((f) => f.id === floorId);
+        if (floor && buildingOf(m, floor)) {
+          this.snapDoorways(m, [block.id]);
+        } else if (!block.linkId) {
+          // Site doorways: a new doorway over a floor at the same height links to it right away.
+          addDoorwayOtherSideIn(m, block.id, 0.5);
+        }
+      }
+    });
     this.select({ kind: 'block', id: block.id });
-    return block;
+    return this.block(block.id) ?? block;
   }
 
   patchBlock(id: string, patch: Partial<Block>, coalesce?: string) {
@@ -468,7 +616,14 @@ class Store extends Emitter<Events> {
       }
       if (patch.type && !isConnector(patch.type)) b.linkId = null;
       if (patch.type && patch.type !== 'room') delete b.walls;
+      if (patch.type && isPoint(patch.type)) delete b.rotation;
       if (patch.walls === false) delete b.walls;
+      if ('rotation' in patch) {
+        const r = blockRotation(b);
+        if (r && !isPoint(b.type)) b.rotation = r;
+        else delete b.rotation;
+      }
+      if (movesBlock(patch)) this.snapDoorways(m, [id]);
     }, { coalesce });
   }
 
@@ -499,7 +654,7 @@ class Store extends Emitter<Events> {
     const src = ids.map((id) => this.block(id)).filter((b): b is Block => !!b);
     if (!src.length) return;
     const floor = this.floor(src[0].floorId)!;
-    const x1 = Math.max(...src.map((b) => b.x + b.w)), y1 = Math.max(...src.map((b) => b.y + b.h));
+    const x1 = Math.max(...src.map((b) => blockCellBounds(b).x1)), y1 = Math.max(...src.map((b) => blockCellBounds(b).y1));
     const dx = x1 < floor.gridW ? 1 : 0, dy = y1 < floor.gridH ? 1 : 0;
     const sel = this.selection;
     const whole = sel?.kind === 'group' ? this.group(sel.id) : null;
@@ -514,6 +669,7 @@ class Store extends Emitter<Events> {
     this.update((m) => {
       if (group) (m.settings.groups ??= []).push(group);
       m.blocks.push(...copies);
+      this.snapDoorways(m, copies.map((b) => b.id));
     });
     this.select(group ? { kind: 'group', id: group.id } : this.selectionFor(copies.map((b) => b.id)));
   }
@@ -524,19 +680,38 @@ class Store extends Emitter<Events> {
     const blocks = ids.map((id) => this.block(id)).filter((b): b is Block => !!b);
     if (!blocks.length) return;
     const floor = this.floor(blocks[0].floorId)!;
-    const x0 = Math.min(...blocks.map((b) => b.x)), y0 = Math.min(...blocks.map((b) => b.y));
-    const x1 = Math.max(...blocks.map((b) => b.x + b.w)), y1 = Math.max(...blocks.map((b) => b.y + b.h));
+    const bs = blocks.map(blockCellBounds);
+    const x0 = Math.min(...bs.map((r) => r.x0)), y0 = Math.min(...bs.map((r) => r.y0));
+    const x1 = Math.max(...bs.map((r) => r.x1)), y1 = Math.max(...bs.map((r) => r.y1));
     dx = Math.max(-x0, Math.min(dx, floor.gridW - x1));
     dy = Math.max(-y0, Math.min(dy, floor.gridH - y1));
     if (!dx && !dy) return;
     const set = new Set(blocks.map((b) => b.id));
-    this.update((m) => m.blocks.forEach((b) => { if (set.has(b.id)) { b.x += dx; b.y += dy; } }), { coalesce });
+    this.update((m) => {
+      m.blocks.forEach((b) => { if (set.has(b.id)) { b.x += dx; b.y += dy; } });
+      this.snapDoorways(m, ids);
+    }, { coalesce });
   }
 
   /** Sets the same values on several blocks, as one undo step. */
   patchBlocks(ids: string[], patch: Partial<Block> | ((b: Block) => Partial<Block>), coalesce?: string) {
     const set = new Set(ids);
-    this.update((m) => m.blocks.forEach((b) => set.has(b.id) && Object.assign(b, typeof patch === 'function' ? patch(b) : patch)), { coalesce });
+    const moved: string[] = [];
+    this.update((m) => {
+      m.blocks.forEach((b) => {
+        if (!set.has(b.id)) return;
+        const p = typeof patch === 'function' ? patch(b) : patch;
+        Object.assign(b, p);
+        if (movesBlock(p)) moved.push(b.id);
+        if (p.type && isPoint(p.type)) delete b.rotation;
+        if ('rotation' in p) {
+          const r = blockRotation(b);
+          if (r && !isPoint(b.type)) b.rotation = r;
+          else delete b.rotation;
+        }
+      });
+      this.snapDoorways(m, moved);
+    }, { coalesce });
   }
 
   // ── Clipboard ──────────────────────────────────────────
@@ -602,6 +777,7 @@ class Store extends Emitter<Events> {
     this.update((m) => {
       if (group) (m.settings.groups ??= []).push(group);
       m.blocks.push(...pasted);
+      this.snapDoorways(m, pasted.map((b) => b.id));
     });
     this.select(group ? { kind: 'group', id: group.id } : this.selectionFor(pasted.map((b) => b.id)));
     return pasted;
@@ -627,12 +803,13 @@ class Store extends Emitter<Events> {
     const p: Partial<Block> = { ...clip.props };
     const pin = b.type === 'kiosk' || b.type === 'marker';
     if (pin || b.type === 'walkway') delete p.height;
-    if (pin) { delete p.shape; delete p.radius; delete p.turn; delete p.points; delete p.fit; }
+    if (pin) { delete p.shape; delete p.radius; delete p.turn; delete p.rotation; delete p.points; delete p.holes; delete p.fit; }
+    else if ('rotation' in p && !blockRotation(p)) delete p.rotation;
     if ('categoryId' in p) {
       if (b.type === 'room' || b.type === 'marker') p.categoryId = this.categoryFor(clip.mapId, p.categoryId, clip.category);
       else delete p.categoryId;
     }
-    if (p.shape !== 'custom') delete p.points;
+    if (p.shape !== 'custom') { delete p.points; delete p.holes; }
     // JSON has no undefined: null stands for "not set" in copied details.
     for (const k of ['info', 'visitor', 'notice'] as const) if (k in p && p[k] == null) p[k] = undefined;
     // Uploaded images belong to their map; a logo from another map is left out.
@@ -802,6 +979,7 @@ class Store extends Emitter<Events> {
         const rest = m.blocks.filter((o) => o.linkId === link);
         if (rest.length === 1) rest[0].linkId = null;
       }
+      this.snapDoorways(m, [...movedBlocks]);
       pruneGroups(m);
     });
     if (!this.selectionValid(this.selection)) this.select(null);
@@ -846,6 +1024,14 @@ class Store extends Emitter<Events> {
     const hidden = types.every((t) => next.has(t));
     types.forEach((t) => (hidden ? next.delete(t) : next.add(t)));
     this.setHiddenTypes(next);
+  }
+
+  /** Toggles 15° rotation snapping (persisted in localStorage; shared by the inspector and rotate gizmo). */
+  setRotateSnap(snap: boolean) {
+    if (this.rotateSnap === snap) return;
+    this.rotateSnap = snap;
+    try { localStorage.setItem(ROTATE_SNAP, JSON.stringify(snap)); } catch { /* ignore */ }
+    this.emit('view', undefined);
   }
 
   /** Creates a copy of a connector on the floor above/below in the same building (or site) and links the two. */
@@ -915,64 +1101,10 @@ class Store extends Emitter<Events> {
    * Returns the target floor's id, or null when no eligible floor covers that spot.
    */
   addDoorwayOtherSide(blockId: string): string | null {
-    const map = this.map;
-    if (!map) return null;
-    const src = this.block(blockId);
-    const srcFloor = src ? this.floor(src.floorId) : null;
-    if (!src || !srcFloor || src.type !== 'doorway') return null;
-
-    const rect = blockSiteRect(map, srcFloor, src);
-    const cx = (rect.x0 + rect.x1) / 2;
-    const cy = (rect.y0 + rect.y1) / 2;
-    const srcContainer = buildingOf(map, srcFloor)?.id ?? null;
-    const srcElev = calcFloorElevation(map, srcFloor);
-
-    const linkedDoorFloors = new Set<string>();
-    if (src.linkId) {
-      for (const b of map.blocks) {
-        if (b.type === 'doorway' && b.linkId === src.linkId) linkedDoorFloors.add(b.floorId);
-      }
-    }
-
-    let target: Floor | null = null;
-    let bestDiff = Infinity;
-    for (const f of map.floors) {
-      if ((buildingOf(map, f)?.id ?? null) === srcContainer) continue;
-      if (linkedDoorFloors.has(f.id)) continue;
-      const fr = floorWorldRect(map, f);
-      if (cx < fr.x0 || cx > fr.x1 || cy < fr.y0 || cy > fr.y1) continue;
-      const diff = Math.abs(calcFloorElevation(map, f) - srcElev);
-      if (diff < bestDiff) { bestDiff = diff; target = f; }
-    }
-    if (!target) return null;
-
-    const a = fromSite(map, target, rect.x0, rect.y0);
-    const c = fromSite(map, target, rect.x1, rect.y1);
-    const rx0 = Math.round(Math.min(a.x, c.x));
-    const ry0 = Math.round(Math.min(a.y, c.y));
-    const rx1 = Math.round(Math.max(a.x, c.x));
-    const ry1 = Math.round(Math.max(a.y, c.y));
-    const w = Math.max(1, Math.min(target.gridW, rx1 - rx0));
-    const h = Math.max(1, Math.min(target.gridH, ry1 - ry0));
-    const x = Math.max(0, Math.min(target.gridW - w, rx0));
-    const y = Math.max(0, Math.min(target.gridH - h, ry0));
-
-    const linkId = src.linkId ?? uid();
-    const { groupId: _groupId, ...base } = src;
-    const copy: Block = {
-      ...base,
-      id: uid(),
-      floorId: target.id,
-      linkId,
-      slug: null,
-      x, y, w, h,
-    };
-    this.update((m) => {
-      const live = m.blocks.find((b) => b.id === blockId);
-      if (live) live.linkId = linkId;
-      m.blocks.push(copy);
-    });
-    return target.id;
+    if (!this.map || !planDoorwayOtherSide(this.map, blockId)) return null;
+    let targetId: string | null = null;
+    this.update((m) => { targetId = addDoorwayOtherSideIn(m, blockId); });
+    return targetId;
   }
 
   linkConnectors(a: string, b: string) {
@@ -1035,7 +1167,24 @@ class Store extends Emitter<Events> {
       if (!b) return;
       Object.assign(b, patch);
       if (!b.turn) delete b.turn;
+      if (!b.rotation) delete b.rotation;
       if (!b.elevation) delete b.elevation;
+    }, { coalesce });
+  }
+
+  /** Turns a building around its site centre in one undoable update (replaces any legacy `turn`). */
+  rotateBuilding(id: string, rotation: number, coalesce?: string) {
+    this.update((m) => {
+      const b = m.buildings?.find((x) => x.id === id);
+      if (!b) return;
+      const centre = buildingCentre(m, b);
+      const next = normalizeRotation(rotation);
+      delete b.turn;
+      if (next) b.rotation = next;
+      else delete b.rotation;
+      const pos = placeAroundCentre(m, b, next, centre);
+      b.x = pos.x;
+      b.y = pos.y;
     }, { coalesce });
   }
 
@@ -1146,50 +1295,41 @@ class Store extends Emitter<Events> {
   /** Gaps and overlaps on a floor (see walkways.ts). */
   walkwayCheck(floorId: string): WalkwayCheck | null {
     const floor = this.floor(floorId);
-    return floor ? checkWalkways(floor, this.blocksOn(floorId)) : null;
+    return floor ? checkWalkways(floor, this.blocksOn(floorId), this.map ?? undefined) : null;
   }
 
   /**
-   * Tidy walkways, one undo step: fills bare floor with walkway and cuts walkway back where a room,
-   * obstacle, stairs or escalator covers it. Cut pieces keep everything of the original (name, details…).
+   * Tidy walkways, one undo step: merges plain walkways and bare floor into one traced walkway block
+   * per 4-connected area (with holes for rooms, buildings, etc.) and cuts named/non-plain walkways
+   * back where covered. Already-tidy floors do nothing (no undo entry).
    */
   tidyWalkways(floorId: string): TidyResult | null {
-    const check = this.walkwayCheck(floorId);
-    if (!check) return null;
-    const rects = gapRects(check);
-    const skipped = check.skipped.map((id) => this.block(id)!);
-    if (rects.length || check.cuts.length) {
+    if (!this.map) return null;
+    const floor = this.floor(floorId);
+    if (!floor) return null;
+    const plan = planTidyFloor(floor, this.blocksOn(floorId), this.map, uid);
+    const skipped = plan.skippedIds.map((id) => this.block(id)!).filter(Boolean);
+    if (plan.changed) {
       this.update((m) => {
-        for (const r of rects) {
-          m.blocks.push({ id: uid(), floorId, type: 'walkway', ...r, ...TYPE_DEFAULTS.walkway, label: '', linkId: null, direction: 'both' });
-        }
-        for (const cut of check.cuts) {
-          const i = m.blocks.findIndex((b) => b.id === cut.id);
-          const src = m.blocks[i];
-          // The first piece keeps the block (its id and link name); the rest are copies.
-          const pieces = cut.keep.map((r, k) => (k === 0 ? Object.assign(src, r) : { ...structuredClone(src), ...r, id: uid(), slug: null }));
-          m.blocks.splice(i, 1, ...pieces);
-        }
+        applyTidyPlan(m, plan, uid);
         pruneGroups(m);
       });
       if (!this.selectionValid(this.selection)) this.select(null);
       else if (this.selection?.kind === 'blocks') this.select(this.selectionFor(this.selection.ids));
     }
     return {
-      filled: check.gaps, added: rects.length, cut: check.cuts.length, skipped,
+      filled: plan.filled, added: plan.added, cut: plan.cut, merged: plan.merged, skipped,
       unreachable: this.map ? unreachablePlaces(this.map, floorId) : [],
     };
   }
 
-  /** Covers every free cell of the floor's shape with walkway, nothing else. Returns how many blocks were added. */
+  /** Covers every free cell of the floor's shape with traced walkway blocks, nothing else. Returns how many blocks were added. */
   fillFloorWithWalkway(floorId: string): number {
     const check = this.walkwayCheck(floorId);
-    const rects = check ? gapRects(check) : [];
-    if (!rects.length) return 0;
-    this.update((m) => {
-      for (const r of rects) m.blocks.push({ id: uid(), floorId, type: 'walkway', ...r, ...TYPE_DEFAULTS.walkway, label: '', linkId: null, direction: 'both' });
-    });
-    return rects.length;
+    const blocks = check ? gapWalkways(floorId, check, uid) : [];
+    if (!blocks.length) return 0;
+    this.update((m) => { m.blocks.push(...blocks); });
+    return blocks.length;
   }
 
   /**

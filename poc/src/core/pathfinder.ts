@@ -1,9 +1,9 @@
 import { isConnector, isStartPoint, visitorRole } from './types.ts';
 import type { Block, BlockType, Floor, MapData } from './types.ts';
-import { blockSiteRect, buildingOf, floorPlacement, toSite } from './buildings.ts';
-import { floorContains } from './shape.ts';
-import { blockCellTest, isPlainBox, trimsTo } from './blockShape.ts';
-import { roomDoor } from './walls.ts';
+import { blockSiteRect, buildingOf, floorCoversSitePoint, floorElevation, floorPlacement, fromSite, rotTrig, toSite } from './buildings.ts';
+import { floorContains, shapeContains } from './shape.ts';
+import { blockCellBounds, blockCellTest, blockCellTouch, isPlainBox, trimsTo } from './blockShape.ts';
+import { closestOnSegment, floorOutlineSegments, roomDoor } from './walls.ts';
 
 export interface RouteOptions {
   avoidStairs: boolean;
@@ -63,7 +63,7 @@ interface VerticalLink {
   cost: number;
 }
 
-/** Builds per-floor walkability grids: walkways and connectors are walkable, obstacles always block. */
+/** Builds per-floor walkability grids: walkways and connectors are walkable, obstacles and walls block every cell they touch. */
 function buildGrids(map: MapData, blocks: Block[]) {
   const grids = new Map<string, FloorGrid>();
   let offset = 0;
@@ -77,14 +77,15 @@ function buildGrids(map: MapData, blocks: Block[]) {
     offset += size;
   });
 
-  // Only cells whose centre is inside the block's drawn outline (round corners, ovals…) count.
-  const paint = (b: Block, fn: (g: FloorGrid, i: number) => void) => {
+  // Walkways and connectors use the centre rule (`blockCellTest`); obstacles and walls pass `blockCellTouch`.
+  const paint = (b: Block, fn: (g: FloorGrid, i: number) => void, test = blockCellTest) => {
     const g = grids.get(b.floorId);
     if (!g) return;
     const { gridW, gridH } = g.floor;
-    const covers = blockCellTest(b, g.floor);
-    for (let y = Math.max(0, b.y); y < Math.min(gridH, b.y + b.h); y++)
-      for (let x = Math.max(0, b.x); x < Math.min(gridW, b.x + b.w); x++) if (covers(x, y)) fn(g, y * gridW + x);
+    const covers = test(b, g.floor);
+    const { x0, y0, x1, y1 } = blockCellBounds(b);
+    for (let y = Math.max(0, y0); y < Math.min(gridH, y1); y++)
+      for (let x = Math.max(0, x0); x < Math.min(gridW, x1); x++) if (covers(x, y)) fn(g, y * gridW + x);
   };
 
   blocks.forEach((b, bi) => {
@@ -98,7 +99,7 @@ function buildGrids(map: MapData, blocks: Block[]) {
     }
     if (isConnector(b.type)) paint(b, (g, i) => { g.walkable[i] = 1; g.connector[i] = bi + 1; });
   });
-  blocks.forEach((b) => (b.type === 'obstacle' || b.type === 'wall') && paint(b, (g, i) => { g.walkable[i] = 0; g.connector[i] = 0; }));
+  blocks.forEach((b) => (b.type === 'obstacle' || b.type === 'wall') && paint(b, (g, i) => { g.walkable[i] = 0; g.connector[i] = 0; }, blockCellTouch));
   return { grids, total: offset };
 }
 
@@ -113,11 +114,12 @@ function accessCells(b: Block, g: FloorGrid, blocksOnFloor: Block[]): number[] {
       .map((c) => g.offset + c.y * gridW + c.x);
   }
   const out: number[] = [];
+  const { x0, y0, x1, y1 } = blockCellBounds(b);
   // Shaped blocks (curved shops…): walkable cells next to the cells the outline covers, not the whole bounding box.
   if (!isPlainBox(b, g.floor)) {
     const covers = blockCellTest(b, g.floor);
     const seen = new Set<number>();
-    for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) {
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       if (!covers(x, y)) continue;
       for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const nx = x + dx, ny = y + dy;
@@ -128,10 +130,10 @@ function accessCells(b: Block, g: FloorGrid, blocksOnFloor: Block[]): number[] {
     }
     if (out.length) return out;
   }
-  for (let y = b.y - 1; y <= b.y + b.h; y++) {
-    for (let x = b.x - 1; x <= b.x + b.w; x++) {
+  for (let y = y0 - 1; y <= y1; y++) {
+    for (let x = x0 - 1; x <= x1; x++) {
       if (x < 0 || y < 0 || x >= gridW || y >= gridH) continue;
-      const corner = (x === b.x - 1 || x === b.x + b.w) && (y === b.y - 1 || y === b.y + b.h);
+      const corner = (x === x0 - 1 || x === x1) && (y === y0 - 1 || y === y1);
       if (corner) continue;
       const i = y * gridW + x;
       if (g.walkable[i]) out.push(g.offset + i);
@@ -180,9 +182,141 @@ class Heap {
   }
 }
 
+/** True when doorway `d` touches its floor's outer edge (or smooth outline / hole). */
+function touchesFloorOutline(floor: Floor, d: Block): boolean {
+  const { x0, y0, x1, y1 } = blockCellBounds(d);
+  if (!floor.shape || floor.shape.kind === 'grid') {
+    return x0 <= 0 || y0 <= 0 || x1 >= floor.gridW || y1 >= floor.gridH;
+  }
+  if (x0 <= 0 || y0 <= 0 || x1 >= floor.gridW || y1 >= floor.gridH) return true;
+  const s = floor.shape;
+  const e = 0.02;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      if (
+        !shapeContains(s, x - e, y - e) ||
+        !shapeContains(s, x + 1 + e, y - e) ||
+        !shapeContains(s, x - e, y + 1 + e) ||
+        !shapeContains(s, x + 1 + e, y + 1 + e)
+      ) return true;
+    }
+  }
+  return false;
+}
+
+/** Doorway's centre pushed outward by (half its thickness + 0.5 cell) across the nearest outline edge, in local floor cells. */
+function entranceOutsidePoint(floor: Floor, d: Block): { x: number; y: number } {
+  const cx = d.x + d.w / 2;
+  const cy = d.y + d.h / 2;
+  const { x0, y0, x1, y1 } = blockCellBounds(d);
+  const hw = (x1 - x0) / 2;
+  const hh = (y1 - y0) / 2;
+
+  if (!floor.shape || floor.shape.kind === 'grid') {
+    const sides: [number, number, number, number][] = [
+      [Math.abs(cy), 0, -1, hh],
+      [Math.abs(floor.gridH - cy), 0, 1, hh],
+      [Math.abs(cx), -1, 0, hw],
+      [Math.abs(floor.gridW - cx), 1, 0, hw],
+    ];
+    let best = sides[0];
+    for (let i = 1; i < sides.length; i++) if (sides[i][0] < best[0]) best = sides[i];
+    const push = best[3] + 0.5;
+    return { x: cx + best[1] * push, y: cy + best[2] * push };
+  }
+
+  const segs = floorOutlineSegments(floor);
+  if (!segs.length) return { x: cx, y: cy };
+  let bestSeg = segs[0];
+  let bestPt = closestOnSegment(cx, cy, bestSeg);
+  for (let i = 1; i < segs.length; i++) {
+    const c = closestOnSegment(cx, cy, segs[i]);
+    if (c.dist2 < bestPt.dist2) { bestPt = c; bestSeg = segs[i]; }
+  }
+  const dx = bestSeg[2] - bestSeg[0];
+  const dy = bestSeg[3] - bestSeg[1];
+  const len = Math.hypot(dx, dy) || 1;
+  let nx = dy / len;
+  let ny = -dx / len;
+  const s = floor.shape;
+  const inPos = shapeContains(s, bestPt.x + nx * 0.05, bestPt.y + ny * 0.05);
+  const inNeg = shapeContains(s, bestPt.x - nx * 0.05, bestPt.y - ny * 0.05);
+  if (inPos && !inNeg) { nx = -nx; ny = -ny; }
+  else if (inPos === inNeg && (bestPt.x - s.cx) * nx + (bestPt.y - s.cy) * ny < 0) { nx = -nx; ny = -ny; }
+  const half = Math.abs(nx) * hw + Math.abs(ny) * hh;
+  const push = half + 0.5;
+  return { x: cx + nx * push, y: cy + ny * push };
+}
+
+/** Finds the outside floor and site landing point for an unlinked building doorway on its floor's outline. */
+function resolveEntrance(map: MapData, d: Block): { outside: Floor; sitePt: { x: number; y: number } } | null {
+  if (d.type !== 'doorway' || d.linkId) return null;
+  const floor = map.floors.find((f) => f.id === d.floorId);
+  const bld = floor ? buildingOf(map, floor) : undefined;
+  if (!floor || !bld) return null;
+  if (!touchesFloorOutline(floor, d)) return null;
+
+  const localOut = entranceOutsidePoint(floor, d);
+  const sitePt = toSite(map, floor, localOut.x, localOut.y);
+  const elev = floorElevation(map, floor);
+
+  let outside: Floor | null = null;
+  let bestDiff = Infinity;
+  for (const f of map.floors) {
+    if ((buildingOf(map, f)?.id ?? null) === bld.id) continue;
+    const diff = Math.abs(floorElevation(map, f) - elev);
+    if (diff > 0.5 || diff >= bestDiff) continue;
+    if (!floorCoversSitePoint(map, f, sitePt.x, sitePt.y)) continue;
+    bestDiff = diff;
+    outside = f;
+  }
+  return outside ? { outside, sitePt } : null;
+}
+
+/** For an unlinked doorway on a building floor's outline, returns the same-height floor outside it (or null). */
+export function entranceOutside(map: MapData, d: Block): Floor | null {
+  return resolveEntrance(map, d)?.outside ?? null;
+}
+
+/**
+ * Returns a new block list where unlinked open doorways on a building floor's outline are paired
+ * with a phantom doorway on the same-height floor outside (never mutates `map` or `blocks`).
+ */
+export function withEntrances(map: MapData, blocks: Block[]): Block[] {
+  const out: Block[] = [];
+  const phantoms: Block[] = [];
+  for (const b of blocks) {
+    if (b.type === 'doorway' && !b.linkId && !b.closed) {
+      const hit = resolveEntrance(map, b);
+      if (hit) {
+        const { outside, sitePt } = hit;
+        const p = fromSite(map, outside, sitePt.x, sitePt.y);
+        const px = Math.max(0, Math.min(outside.gridW - 1, Math.floor(p.x)));
+        const py = Math.max(0, Math.min(outside.gridH - 1, Math.floor(p.y)));
+        const linkId = `entrance:${b.id}`;
+        out.push({ ...b, linkId });
+        phantoms.push({
+          ...b,
+          id: `${b.id}:outside`,
+          floorId: outside.id,
+          x: px,
+          y: py,
+          w: 1,
+          h: 1,
+          rotation: undefined,
+          linkId,
+        });
+        continue;
+      }
+    }
+    out.push(b);
+  }
+  return phantoms.length ? [...out, ...phantoms] : out;
+}
+
 /** A* over every floor's grid, with links through stairs, escalators, elevators and doorways. */
 export function findRoute(map: MapData, fromId: string, toId: string, opts: RouteOptions): RouteResult {
-  const blocks = map.blocks;
+  const blocks = withEntrances(map, map.blocks);
   const from = blocks.find((b) => b.id === fromId);
   const to = blocks.find((b) => b.id === toId);
   const fail = (reason: string): RouteResult => ({
@@ -281,15 +415,17 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
   const minLevelCost = opts.avoidStairs
     ? Math.min(LEVEL_COST.escalator, ELEVATOR_PER_LEVEL)
     : Math.min(LEVEL_COST.escalator, LEVEL_COST.stairs, ELEVATOR_PER_LEVEL);
-  const hx0 = to.x - 1, hx1 = to.x + to.w, hy0 = to.y - 1, hy1 = to.y + to.h;
+  const toBounds = blockCellBounds(to);
+  const hx0 = toBounds.x0 - 1, hx1 = toBounds.x1, hy0 = toBounds.y0 - 1, hy1 = toBounds.y1;
   const destContainer = buildingOf(map, gTo.floor)?.id ?? null;
   const destSite = blockSiteRect(map, gTo.floor, to);
   const sx0 = destSite.x0 - 1, sx1 = destSite.x1 + 1, sy0 = destSite.y0 - 1, sy1 = destSite.y1 + 1;
-  const gridMeta = new Array<{ x: number; y: number; turn: number; sameContainer: boolean }>(gridList.length);
+  const gridMeta = new Array<{ x: number; y: number; cos: number; sin: number; sameContainer: boolean }>(gridList.length);
   for (const g of gridList) {
     const p = floorPlacement(map, g.floor);
+    const { cos, sin } = rotTrig(p.rotation);
     gridMeta[g.index] = {
-      x: p.x, y: p.y, turn: p.turn,
+      x: p.x, y: p.y, cos, sin,
       sameContainer: (buildingOf(map, g.floor)?.id ?? null) === destContainer,
     };
   }
@@ -302,11 +438,8 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
       return Math.max(dx, dy) + (SQRT2 - 1) * Math.min(dx, dy);
     }
     const lx = x + 0.5, ly = y + 0.5;
-    let sx: number, sy: number;
-    if (meta.turn === 1) { sx = meta.x - ly; sy = meta.y + lx; }
-    else if (meta.turn === 2) { sx = meta.x - lx; sy = meta.y - ly; }
-    else if (meta.turn === 3) { sx = meta.x + ly; sy = meta.y - lx; }
-    else { sx = meta.x + lx; sy = meta.y + ly; }
+    const sx = meta.x + lx * meta.cos - ly * meta.sin;
+    const sy = meta.y + lx * meta.sin + ly * meta.cos;
     const dx = Math.max(sx0 - sx, 0, sx - sx1);
     const dy = Math.max(sy0 - sy, 0, sy - sy1);
     return Math.hypot(dx, dy);
@@ -366,8 +499,8 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
       const src = blocks[ci - 1];
       for (const link of links.get(ci - 1) ?? []) {
         const t = link.target, tg = link.targetGrid;
-        const tx = t.x + Math.min(cx - src.x, t.w - 1);
-        const ty = t.y + Math.min(cy - src.y, t.h - 1);
+        const tx = t.x + Math.max(0, Math.min(cx - src.x, t.w - 1));
+        const ty = t.y + Math.max(0, Math.min(cy - src.y, t.h - 1));
         if (tx < 0 || ty < 0 || tx >= tg.floor.gridW || ty >= tg.floor.gridH) continue;
         const ti = ty * tg.floor.gridW + tx;
         if (tg.walkable[ti]) relax(tg.offset + ti, link.cost, tg, tx, ty);
@@ -376,6 +509,21 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
   }
 
   if (goal < 0) {
+    const startContainer = buildingOf(map, gFrom.floor)?.id ?? null;
+    if (startContainer !== destContainer) {
+      const linkCounts = new Map<string, number>();
+      for (const b of blocks) if (b.linkId) linkCounts.set(b.linkId, (linkCounts.get(b.linkId) ?? 0) + 1);
+      const unlinked = blocks.filter((b) => b.type === 'doorway' && !b.closed && (!b.linkId || (linkCounts.get(b.linkId) ?? 0) < 2));
+      if (unlinked.length) {
+        const door = unlinked.find((b) => {
+          const g = grids.get(b.floorId);
+          if (!g) return false;
+          const c = buildingOf(map, g.floor)?.id ?? null;
+          return c === startContainer || c === destContainer;
+        }) ?? unlinked[0];
+        return fail(`${door.label.trim() || 'A doorway'} isn't connected to the other side yet. Select it and press Add the other side.`);
+      }
+    }
     const closed = blocks.some((b) => b.closed && isConnector(b.type));
     return fail(
       closed ? 'No route found while some stairs or escalators are closed.'
@@ -423,7 +571,10 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
     if (a.floorId === b.floorId) {
       walk += Math.hypot(b.x - a.x, b.y - a.y) * cell;
       cells++;
-      const hit = named.get(b.floorId)?.find((w) => b.x >= w.x && b.x < w.x + w.w && b.y >= w.y && b.y < w.y + w.h);
+      const hit = named.get(b.floorId)?.find((w) => {
+        const wb = blockCellBounds(w);
+        return b.x >= wb.x0 && b.x < wb.x1 && b.y >= wb.y0 && b.y < wb.y1;
+      });
       if (hit) seen.set(hit, (seen.get(hit) ?? 0) + 1);
       continue;
     }
@@ -448,7 +599,7 @@ export function findRoute(map: MapData, fromId: string, toId: string, opts: Rout
     steps.push({
       kind: 'connector', type: conn?.type ?? 'stairs',
       label: conn?.label || fallbackLabel || 'Connector',
-      blockId: conn?.id ?? '', fromFloorId: a.floorId, toFloorId: b.floorId,
+      blockId: conn?.id.replace(/:outside$/, '') ?? '', fromFloorId: a.floorId, toFloorId: b.floorId,
       up: isDoorway ? false : gb.floor.level > ga.floor.level,
       ...(conn?.notice ? { notice: conn.notice } : {}),
     });
@@ -489,11 +640,12 @@ function simplify(points: RoutePoint[]): RoutePoint[] {
  * those, from the largest walkway area). Uses the same walkable grid and moves as the route finder.
  */
 export function unreachablePlaces(map: MapData, floorId: string): Block[] {
-  const { grids } = buildGrids(map, map.blocks);
+  const blocks = withEntrances(map, map.blocks);
+  const { grids } = buildGrids(map, blocks);
   const g = grids.get(floorId);
   if (!g) return [];
   const { gridW, gridH } = g.floor;
-  const onFloor = map.blocks.filter((b) => b.floorId === floorId);
+  const onFloor = blocks.filter((b) => b.floorId === floorId);
   const local = (cells: number[]) => cells.map((c) => c - g.offset);
 
   // Flood fill with the route finder's 8-way moves (no corner cutting). Returns the area id of each cell.

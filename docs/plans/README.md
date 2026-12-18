@@ -14,6 +14,10 @@ Design notes for bigger changes, written before the code. Each plan is a folder,
 | 02 | [Details on every block](02-block-details/plan.md): title, description, images and more on any block, not only rooms | Done · [result](02-block-details/result.md) · demo souq |
 | 03 | [Multiple buildings](03-multiple-buildings/plan.md): everything is a block (layout → building → floor → blocks), per-floor heights, walls, elevators, links between buildings | Done · [result](03-multiple-buildings/result.md) · demo riverside campus |
 | 04 | [Build helpers](04-build-helpers/plan.md): tidy walkways with one button (fill gaps, remove walkway under blocks); show/hide blocks by type while editing | Done · [result](04-build-helpers/result.md) · demo build helpers |
+| 05 | [Place and turn blocks](05-place-and-turn-blocks/plan.md): rotate blocks and buildings freely or by step, drag blocks from the bottom bar, quick actions on a selected block, doorways inside a building make the door outside | Done ([result](05-place-and-turn-blocks/result.md)) |
+| 06 | [Builder mode](06-builder-mode/plan.md): pick a block, carry it over the map (red where it can't go), drop it; drag a block to stretch it; warnings when a place can't be walked into (no doorway, no stairs between floors); your own settings; a walking person on the route | Planned (open questions) |
+| 07 | [Layout tree](07-layout-tree/plan.md): "Site" becomes "Layout"; each layout level holds its buildings, each building its floors, in the hierarchy and floor switcher; focus on one layout level | Planned (open questions) |
+| 08 | [Merge blocks](08-merge-blocks/plan.md): select touching blocks and merge them into one shape (L-shaped rooms, figure-8 rooms), walls and door follow the new outline | Planned (open questions) |
 
 Suggested order: 01 → 04 → 02 → 03 (built as 01 → 02 → 04 → 03; all done). Build helpers are small and help with every map after them. Groups and details are small and self-contained. Buildings change the
 data model, the route finder and the visitor page, and are easier once groups exist, because a building's

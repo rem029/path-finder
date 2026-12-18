@@ -11,6 +11,7 @@ import { FloorToggle } from './ui/floorToggle.ts';
 import { bindShortcuts } from './ui/shortcuts.ts';
 import { Toolbar } from './ui/toolbar.ts';
 import { TidyBadge } from './ui/tidyBadge.ts';
+import { QuickBar } from './ui/quickBar.ts';
 import type { VisitorCamera } from './core/types.ts';
 import { applyTheme, themeOf } from './core/theme.ts';
 import { closeOverlays, layoutMode, restorePanels } from './ui/layout.ts';
@@ -22,7 +23,7 @@ const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
 const publishId = location.pathname.match(/^\/v\/([A-Za-z0-9-]+)(?:\/[^/]+)?\/?$/)?.[1] ?? null;
 store.readOnly = !!publishId;
 document.body.classList.toggle('is-visitor', store.readOnly);
-restorePanels();
+if (!store.readOnly) restorePanels();
 
 const viewport = new Viewport($('viewport'));
 // Visitors get a bottom "Where to?" sheet over the scene; editors use the right panel.
@@ -31,7 +32,8 @@ if (store.readOnly) {
   $('viewport').append(where);
 }
 const play = new PlayPanel(store.readOnly ? where : $('inspector'));
-const floorToggle = new FloorToggle($('viewport'));
+const palette = store.readOnly ? null : new Palette($('palette'), $('hint'), viewport.tools);
+const floorToggle = new FloorToggle($('viewport'), palette?.floorMenu);
 if (store.readOnly) {
   // Keep the building framed beside the panel as it opens, closes or changes size:
   // a bottom sheet on phones and tablets, a left side panel (like a maps app) on wide screens.
@@ -53,8 +55,8 @@ viewport.tools.onPlayPick = (id) => play.pick(id);
 const inspector = store.readOnly ? null : new Inspector($('inspector'));
 if (!store.readOnly) {
   new Hierarchy($('hierarchy'));
-  new Palette($('palette'), $('hint'));
-  $('viewport').append(new TidyBadge(viewport.mapView).el);
+  $('viewport-stack').prepend(new TidyBadge(viewport.mapView).el);
+  $('viewport').append(new QuickBar(viewport).el);
 } else {
   const coarse = window.matchMedia('(pointer: coarse)').matches;
   $('hint').textContent = coarse
@@ -72,7 +74,7 @@ store.on('mode', (mode) => {
 
 // Phone layout: the hierarchy is a drawer and the inspector a bottom sheet.
 const scrim = $('scrim');
-const syncScrim = () => (scrim.hidden = !(document.body.classList.contains('drawer-open') || document.body.classList.contains('panel-open')));
+const syncScrim = () => (scrim.hidden = !document.body.classList.contains('drawer-open'));
 new MutationObserver(syncScrim).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 // Once a route is found, drop the sheet to its peek row so the route is visible.
 store.on('route', (route) => {
@@ -83,9 +85,9 @@ $('inspector').addEventListener('click', (e) => {
   const head = (e.target as HTMLElement).closest('.panel__head');
   if (head && isPhone()) document.body.classList.toggle('sheet-open');
 });
-// On compact screens, entering Play opens the route panel so visitors and editors see the pickers.
+// On compact screens, entering Play shows the right panel so editors see the route pickers.
 store.on('mode', (mode) => {
-  if (layoutMode() === 'compact') document.body.classList.toggle('panel-open', mode === 'play');
+  if (!store.readOnly && mode === 'play' && layoutMode() === 'compact') document.body.classList.remove('hide-right');
 });
 
 const toolbar = new Toolbar($('topbar'), viewport, loadMap);

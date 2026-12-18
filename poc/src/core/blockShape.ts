@@ -23,6 +23,19 @@ export const radiiOf = (b: Pick<Block, 'radius'>): [number, number, number, numb
   const r = b.radius ?? [];
   return [r[0] ?? 0, r[1] ?? 0, r[2] ?? 0, r[3] ?? 0];
 };
+/** Normalises a clockwise angle in degrees: wraps into (−180, 180] and rounds to 0.5° (0 when absent/invalid). */
+export function normalizeRotation(v: unknown): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  let a = ((n % 360) + 360) % 360;
+  a = Math.round(a * 2) / 2;
+  if (a >= 360) a -= 360;
+  if (a > 180) a -= 360;
+  return a || 0;
+}
+/** Normalised clockwise rotation in degrees in (−180, 180], or 0 when absent. */
+export const blockRotation = (b: Pick<Block, 'rotation'>): number =>
+  b.rotation ? normalizeRotation(b.rotation) : 0;
 /**
  * Trimming to the floor outline is on unless switched off for the floor or the block.
  * Walkways are always trimmed, exactly, by the renderer and the route grid.
@@ -34,7 +47,7 @@ export const trimsTo = (b: Pick<Block, 'fit'>, floor?: Floor | null) => b.fit !=
 export const fitsFloor = (b: Pick<Block, 'fit' | 'type'>, floor?: Floor | null) => b.type !== 'walkway' && trimsTo(b, floor);
 /** Plain grid box: no custom outline work needed. */
 export const isPlainBox = (b: Block, floor?: Floor | null) =>
-  shapeOf(b) === 'rect' && radiiOf(b).every((r) => r <= 0) && !fitsFloor(b, floor);
+  shapeOf(b) === 'rect' && radiiOf(b).every((r) => r <= 0) && blockRotation(b) === 0 && !fitsFloor(b, floor);
 
 /** Corner points (before rounding) in block-local cells, 0..w × 0..h, clockwise on the plan. */
 function corners(shape: BlockShape, w: number, h: number, turn: number): Pt[] {
@@ -84,6 +97,27 @@ function roundCorners(pts: Pt[], radii: number[]): Pt[] {
   return out;
 }
 
+/** Places block-local points (0..w × 0..h) into plan cells, applying the block's rotation around its centre. */
+function placeLocal(b: Block, local: Pt[]): Pt[] {
+  const deg = blockRotation(b);
+  if (!deg) return local.map(([x, y]) => [b.x + x, b.y + y]);
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  const t = (deg * Math.PI) / 180;
+  const cos = Math.cos(t), sin = Math.sin(t);
+  return local.map(([x, y]) => {
+    const dx = x - b.w / 2, dy = y - b.h / 2;
+    return [cx + dx * cos - dy * sin, cy + dx * sin + dy * cos];
+  });
+}
+
+/** The block's own holes (for custom shapes) in plan cells. */
+function rawHoles(b: Block): Pt[][] {
+  if (shapeOf(b) !== 'custom' || !b.holes?.length) return [];
+  return b.holes
+    .filter((h) => h.length >= 3)
+    .map((h) => placeLocal(b, h.map(([u, v]) => [u * b.w, v * b.h])));
+}
+
 /** The block's own outline (no trimming) in plan cells. */
 export function rawOutline(b: Block): Pt[] {
   const shape = shapeOf(b);
@@ -102,7 +136,7 @@ export function rawOutline(b: Block): Pt[] {
     const r = radiiOf(b);
     local = roundCorners(pts, shape === 'rect' ? r : pts.map(() => r[0]));
   }
-  return local.map(([x, y]) => [b.x + x, b.y + y]);
+  return placeLocal(b, local);
 }
 
 // ── Trimming to the floor outline ─────────────────────────────
@@ -168,7 +202,7 @@ export function pointInPolygon(pts: Pt[], x: number, y: number) {
 
 export interface BlockOutline {
   outer: Pt[];
-  /** Floor holes that sit wholly inside the block (cut out of it). */
+  /** Custom block holes and any floor holes that sit wholly inside the block (cut out of it). */
   holes: Pt[][];
 }
 
@@ -179,8 +213,9 @@ export interface BlockOutline {
  */
 export function blockOutline(b: Block, floor?: Floor | null): BlockOutline {
   const raw = rawOutline(b);
+  const ownHoles = rawHoles(b);
   const s = floor?.shape;
-  if (!s || !fitsFloor(b, floor)) return { outer: raw, holes: [] };
+  if (!s || !fitsFloor(b, floor)) return { outer: raw, holes: ownHoles };
   const holeR = holeRadii(s);
   const outR = shapeRadii(s);
   let hasHole = s.holeW > 0 && s.holeH > 0;
@@ -188,10 +223,11 @@ export function blockOutline(b: Block, floor?: Floor | null): BlockOutline {
     // Only look at the hole when the block comes near it (a circle around the hole bounds it at any rotation).
     const [hx, hy] = toPlan(s, [s.holeX, s.holeY]);
     const reach = Math.hypot(s.holeW, s.holeH) / 2;
-    hasHole = hx + reach > b.x && hx - reach < b.x + b.w && hy + reach > b.y && hy - reach < b.y + b.h;
+    const { x0, y0, x1, y1 } = blockCellBounds(b);
+    hasHole = hx + reach > x0 && hx - reach < x1 && hy + reach > y0 && hy - reach < y1;
   }
   // The outer outline is convex: if every corner of the block is on the floor, so is the block.
-  if (!hasHole && raw.every((p) => inside(s.kind, toLocal(s, p), s.w, s.h, outR) <= 0)) return { outer: raw, holes: [] };
+  if (!hasHole && raw.every((p) => inside(s.kind, toLocal(s, p), s.w, s.h, outR) <= 0)) return { outer: raw, holes: ownHoles };
   let moved = false;
   const pts = densify(raw).map((p) => {
     let q = toLocal(s, p);
@@ -206,7 +242,7 @@ export function blockOutline(b: Block, floor?: Floor | null): BlockOutline {
     }
     return toPlan(s, q);
   });
-  const holes: Pt[][] = [];
+  const holes: Pt[][] = [...ownHoles];
   if (hasHole) {
     const hole = shapeOutline(s, 96).hole;
     if (hole && hole.every(([x, y]) => pointInPolygon(raw, x, y))) holes.push(hole);
@@ -216,6 +252,29 @@ export function blockOutline(b: Block, floor?: Floor | null): BlockOutline {
   // Entirely off the floor: keep the plain shape rather than a sliver.
   if (outer.length < 3 || Math.abs(polygonArea(outer)) < 0.05) return { outer: raw, holes };
   return { outer, holes };
+}
+
+/**
+ * Box of grid cells the block's outline can touch: x0,y0 inclusive, x1,y1 exclusive.
+ * Unturned blocks return their own box; turned blocks return the integer box enclosing the 4
+ * rotated corners around the centre (which may extend past 0..gridW × 0..gridH).
+ */
+export function blockCellBounds(b: Pick<Block, 'x' | 'y' | 'w' | 'h' | 'rotation'>): { x0: number; y0: number; x1: number; y1: number } {
+  const deg = blockRotation(b);
+  if (!deg) return { x0: b.x, y0: b.y, x1: b.x + b.w, y1: b.y + b.h };
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  const t = (deg * Math.PI) / 180;
+  const hw = b.w / 2, hh = b.h / 2;
+  const rx = hw * Math.abs(Math.cos(t)) + hh * Math.abs(Math.sin(t));
+  const ry = hw * Math.abs(Math.sin(t)) + hh * Math.abs(Math.cos(t));
+  // Tiny epsilon prevents float noise (e.g. cos(90°)) from expanding a 90°/180°-turned box by 1 cell.
+  const eps = 1e-9;
+  return {
+    x0: Math.floor(cx - rx + eps),
+    y0: Math.floor(cy - ry + eps),
+    x1: Math.ceil(cx + rx - eps),
+    y1: Math.ceil(cy + ry - eps),
+  };
 }
 
 /**
@@ -237,4 +296,52 @@ export function blockCellTest(b: Block, floor?: Floor | null): (x: number, y: nu
   if (isPlainBox(b, floor)) return () => true;
   const { outer, holes } = blockOutline(b, floor);
   return (x, y) => pointInPolygon(outer, x + 0.5, y + 0.5) && !holes.some((hh) => pointInPolygon(hh, x + 0.5, y + 0.5));
+}
+
+/** True when the segment a–b meets the axis-aligned box [x0, x1] × [y0, y1] (Liang–Barsky). */
+function segHitsRect(ax: number, ay: number, bx: number, by: number, x0: number, y0: number, x1: number, y1: number): boolean {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  const clip = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  return clip(-dx, ax - x0) && clip(dx, x1 - ax) && clip(-dy, ay - y0) && clip(dy, y1 - ay) && t0 <= t1;
+}
+
+/**
+ * Cells the block touches at all (any overlap with its outline). Obstacles and walls block these
+ * for routing, so routes keep clear of their tips and curves.
+ */
+export function blockCellTouch(b: Block, floor?: Floor | null): (x: number, y: number) => boolean {
+  if (isPlainBox(b, floor)) return () => true;
+  const { outer, holes } = blockOutline(b, floor);
+  if (outer.length < 3) return () => false;
+  const eps = 1e-6;
+  return (x, y) => {
+    const x0 = x + eps, y0 = y + eps, x1 = x + 1 - eps, y1 = y + 1 - eps;
+    const hit =
+      pointInPolygon(outer, x0, y0) ||
+      pointInPolygon(outer, x1, y0) ||
+      pointInPolygon(outer, x0, y1) ||
+      pointInPolygon(outer, x1, y1) ||
+      outer.some(([px, py]) => px > x0 && px < x1 && py > y0 && py < y1) ||
+      outer.some((a, i) => {
+        const c = outer[(i + 1) % outer.length];
+        return segHitsRect(a[0], a[1], c[0], c[1], x0, y0, x1, y1);
+      });
+    if (!hit) return false;
+    return !holes.some((hh) =>
+      pointInPolygon(hh, x0, y0) && pointInPolygon(hh, x1, y0) &&
+      pointInPolygon(hh, x0, y1) && pointInPolygon(hh, x1, y1),
+    );
+  };
 }

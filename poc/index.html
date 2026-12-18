@@ -11,11 +11,13 @@
       <header class="topbar" id="topbar"></header>
       <aside class="panel panel--left" id="hierarchy" aria-label="Hierarchy"></aside>
       <main class="viewport" id="viewport" aria-label="Scene">
-        <div class="viewport__hint" id="hint"></div>
+        <div class="viewport__stack" id="viewport-stack">
+          <div class="viewport__hint" id="hint"></div>
+          <footer class="palette" id="palette"></footer>
+        </div>
         <div class="viewport__loading" id="loading">Loading map…</div>
       </main>
       <aside class="panel panel--right" id="inspector" aria-label="Inspector"></aside>
-      <footer class="palette" id="palette"></footer>
       <div class="scrim" id="scrim" hidden></div>
     </div>
     <script type="module" src="/src/main.ts"></script>

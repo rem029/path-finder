@@ -29,8 +29,12 @@ export interface Block {
   radius?: number[];
   /** Custom outline: points as fractions (0–1) of the block's width and height, so resizing stretches it. */
   points?: [number, number][];
+  /** Holes in a custom outline, in the same 0..1 box fractions as `points`; walkways traced by Tidy use them for rooms and buildings inside. */
+  holes?: [number, number][][];
   /** Quarter turns for triangles and hexagons (0–3). */
   turn?: number;
+  /** Degrees clockwise on the plan, in (−180, 180]; turns the block's outline around its centre (x + w/2, y + h/2). Absent = 0. */
+  rotation?: number;
   /** Trim to the floor's smooth outline and hole (default true). */
   fit?: boolean;
   /** Editor group this block belongs to (see BlockGroup). */
@@ -163,8 +167,10 @@ export interface Building {
   /** Top-left corner of the building's footprint on the site (after turning), in site cells. */
   x: number;
   y: number;
-  /** Quarter turns clockwise (0–3); the footprint turns in place, keeping its top-left at x, y. Absent = 0. */
+  /** Old form: quarter turns clockwise (0–3). Still read when `rotation` is absent; new saves write `rotation`. */
   turn?: number;
+  /** Degrees clockwise on the plan, in (−180, 180]; the footprint turns and x, y stays the top-left of its axis-aligned footprint. Absent = turn × 90 (old maps), else 0. */
+  rotation?: number;
   /** Ground level on the site in metres; absent = 0. */
   elevation?: number;
 }
@@ -299,6 +305,20 @@ export const TYPE_DEFAULTS: Record<BlockType, { color: string; height: number; l
   wall: { color: '#5c6370', height: 3, label: 'Wall' },
   elevator: { color: '#4a78a8', height: 0.3, label: 'Elevator' },
   doorway: { color: '#c9a46a', height: 0.1, label: 'Doorway' },
+};
+
+/** Default footprint (width × depth in grid cells) when a block is dragged from the bottom bar onto a floor. */
+export const DROP_SIZE: Record<BlockType, { w: number; h: number }> = {
+  room: { w: 4, h: 3 },
+  walkway: { w: 6, h: 2 },
+  obstacle: { w: 2, h: 2 },
+  stairs: { w: 2, h: 3 },
+  escalator: { w: 2, h: 4 },
+  kiosk: { w: 1, h: 1 },
+  marker: { w: 1, h: 1 },
+  wall: { w: 4, h: 1 },
+  elevator: { w: 2, h: 2 },
+  doorway: { w: 2, h: 1 },
 };
 
 /** Places people can start a route from: rooms, markers and on-site screens. */
