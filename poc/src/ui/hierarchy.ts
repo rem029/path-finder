@@ -330,7 +330,7 @@ export class Hierarchy {
       class: `tree__folder${depth > 0 ? ' tree__folder--nested' : ''}${selected ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}`,
       style: `--depth:${depth}`, role: 'treeitem', 'aria-expanded': String(open), tabindex: '0', draggable: true,
       onclick: (e: MouseEvent) => {
-        if (e.ctrlKey || e.metaKey || e.shiftKey) store.select(store.selectionFor([...store.selectedIds(), ...store.groupBlocks(id).map((b) => b.id)]));
+        if (e.ctrlKey || e.metaKey || e.shiftKey || store.multiSelect) store.select(store.selectionFor([...store.selectedIds(), ...store.groupBlocks(id).map((b) => b.id)]));
         else store.select({ kind: 'group', id });
       },
       ondblclick: (e: MouseEvent) => {
@@ -383,7 +383,7 @@ export class Hierarchy {
       title: filtered ? `${TYPE_NAME[b.type]}s are hidden in the scene (Show menu)` : undefined,
       'aria-selected': String(selected),
       onclick: (e: MouseEvent) => {
-        if (e.ctrlKey || e.metaKey) { store.toggleSelect(b.id); this.anchor = b.id; return; }
+        if (e.ctrlKey || e.metaKey || store.multiSelect) { store.toggleSelect(b.id); this.anchor = b.id; return; }
         if (e.shiftKey && this.anchor && this.visible.includes(this.anchor)) {
           // Shift-click: everything between the last clicked row and this one (on the same floor).
           const a = this.visible.indexOf(this.anchor), z = this.visible.indexOf(b.id);

@@ -230,8 +230,9 @@ function subtractBox(seg: WallSegment, x0: number, y0: number, x1: number, y1: n
 
 /**
  * Wall segments for a room's outline in floor cells, with a gap for `door` (when given).
- * Plain rectangles use exact edge splits; other shapes use `blockOutline` clipped by the 1-cell
- * door band inside the room's bounding box edge.
+ * Plain rectangles use exact edge splits; turned rooms subtract each door cell expanded by 0.5;
+ * other shapes use `blockOutline` clipped by a 2-cell band covering the door cell and the room
+ * cell beside it.
  */
 export function roomWallSegments(room: Block, door: RoomDoor | null, floor?: Floor | null): WallSegment[] {
   const { x0, y0, x1, y1 } = blockCellBounds(room);
@@ -273,28 +274,33 @@ export function roomWallSegments(room: Block, door: RoomDoor | null, floor?: Flo
         segs = segs.flatMap((s) => subtractBox(s, c.x - 0.5, c.y - 0.5, c.x + 1.5, c.y + 1.5));
       }
     } else {
-      // 1-cell band inside the room's bounding box edge, inset slightly on the span & inner edges so
-      // perpendicular walls touching the door jambs or opposite wall (on 1-cell rooms) stay intact.
+      // 2-cell band covering the door cell and the room cell beside it, inset slightly so
+      // perpendicular jamb walls and the opposite wall (on 1-cell-thick parts) stay intact.
+      // Works for curved outlines (ovals/hexagons) and merged concave shapes (L/T rooms).
       let bx0: number, by0: number, bx1: number, by1: number;
       if (door.side === 'top' || door.side === 'bottom') {
-        const d0 = Math.max(x0, Math.min(...door.cells.map((c) => c.x)));
-        const d1 = Math.min(x1, Math.max(...door.cells.map((c) => c.x)) + 1);
+        const d0 = Math.min(...door.cells.map((c) => c.x));
+        const d1 = Math.max(...door.cells.map((c) => c.x)) + 1;
+        const cy = door.cells[0].y;
         bx0 = d0 + EPS;
         bx1 = d1 - EPS;
-        if (door.side === 'top') { by0 = y0 - EPS; by1 = y0 + Math.min(1, y1 - y0) - EPS; }
-        else { by0 = y1 - Math.min(1, y1 - y0) + EPS; by1 = y1 + EPS; }
+        if (door.side === 'top') { by0 = cy + EPS; by1 = cy + 2 - EPS; }
+        else { by0 = cy - 1 + EPS; by1 = cy + 1 - EPS; }
       } else {
-        const d0 = Math.max(y0, Math.min(...door.cells.map((c) => c.y)));
-        const d1 = Math.min(y1, Math.max(...door.cells.map((c) => c.y)) + 1);
+        const d0 = Math.min(...door.cells.map((c) => c.y));
+        const d1 = Math.max(...door.cells.map((c) => c.y)) + 1;
+        const cx = door.cells[0].x;
         by0 = d0 + EPS;
         by1 = d1 - EPS;
-        if (door.side === 'left') { bx0 = x0 - EPS; bx1 = x0 + Math.min(1, x1 - x0) - EPS; }
-        else { bx0 = x1 - Math.min(1, x1 - x0) + EPS; bx1 = x1 + EPS; }
+        if (door.side === 'left') { bx0 = cx + EPS; bx1 = cx + 2 - EPS; }
+        else { bx0 = cx - 1 + EPS; bx1 = cx + 1 - EPS; }
       }
       if (bx1 > bx0 && by1 > by0) {
         segs = segs.flatMap((s) => subtractBox(s, bx0, by0, bx1, by1));
       }
     }
+    // Drop the EPS-long slivers the inset band leaves at the door jambs.
+    segs = segs.filter(([ax, ay, bx, by]) => Math.hypot(bx - ax, by - ay) > 1e-3);
   }
   for (const h of holes) segs.push(...loopSegments(h));
   return segs;

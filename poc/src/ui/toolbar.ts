@@ -5,7 +5,7 @@ import type { PublishInfo, VisitorCamera, VisitorSettings } from '../core/types.
 import { visitorUrl } from '../core/types.ts';
 import { slugMap, slugify } from '../core/slug.ts';
 import type { Viewport } from '../scene/viewport.ts';
-import { h, icon } from './dom.ts';
+import { h, icon, toast } from './dom.ts';
 import { confirmButton } from './inspector.ts';
 import { panelToggle } from './layout.ts';
 import { SettingsPanel } from './settingsPanel.ts';
@@ -26,6 +26,7 @@ export class Toolbar {
   private openMaps: () => void;
   private onShowProblems?: () => void;
   private toolBtns = new Map<Tool, HTMLButtonElement>();
+  private selectManyBtn!: HTMLButtonElement;
   private snapBtn!: HTMLButtonElement;
   private playBtn!: HTMLButtonElement;
   private undoBtn!: HTMLButtonElement;
@@ -54,6 +55,7 @@ export class Toolbar {
     store.on('tool', () => this.syncTools());
     store.on('mode', () => this.syncTools());
     store.on('view', () => this.syncTools());
+    store.on('multiSelect', () => this.syncTools());
     store.on('history', () => this.syncHistory());
     store.on('save', () => this.syncStatus());
     store.on('map', () => (this.mapBtn.querySelector('.map-btn__name')!.textContent = store.map?.name || 'Untitled map'));
@@ -78,6 +80,18 @@ export class Toolbar {
       this.toolBtns.set(t, b);
       return b;
     };
+
+    this.selectManyBtn = h('button', {
+      class: 'tool-btn tool-btn--select-many',
+      type: 'button',
+      title: 'Select several: tap blocks to add or remove them (Esc to stop)',
+      'aria-label': 'Select several',
+      onclick: () => {
+        const on = !store.multiSelect;
+        store.setMultiSelect(on);
+        if (on) toast('Tap blocks to add or remove them.');
+      },
+    }, icon('selectMany')) as HTMLButtonElement;
 
     this.snapBtn = h('button', {
       class: 'tool-btn tool-btn--snap',
@@ -121,6 +135,7 @@ export class Toolbar {
           tool('move', 'move', 'Move', 'W'),
           tool('scale', 'scale', 'Scale', 'R'),
           tool('rotate', 'rotate', 'Rotate', 'E')),
+        this.selectManyBtn,
         this.snapBtn,
       ),
       h('div', { class: 'topbar__center' }, this.playBtn),
@@ -391,6 +406,9 @@ export class Toolbar {
       b.classList.toggle('is-active', !play && store.tool === t);
       b.disabled = play;
     });
+    this.selectManyBtn.hidden = play;
+    this.selectManyBtn.classList.toggle('is-active', !play && store.multiSelect);
+    this.selectManyBtn.setAttribute('aria-pressed', String(!play && store.multiSelect));
     this.snapBtn.hidden = play || store.tool !== 'rotate';
     this.snapBtn.classList.toggle('is-active', store.rotateSnap);
     this.snapBtn.setAttribute('aria-pressed', String(store.rotateSnap));

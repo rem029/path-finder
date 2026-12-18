@@ -1,12 +1,12 @@
 import { getSettings } from '../core/settings.ts';
-import { store } from '../core/store.ts';
+import { SHOW_TYPES, store } from '../core/store.ts';
 import { BLOCK_TYPES } from '../core/types.ts';
 import type { Viewport } from '../scene/viewport.ts';
 import { isTyping, toast } from './dom.ts';
 import type { Toolbar } from './toolbar.ts';
 import { togglePanel } from './layout.ts';
 import { runTidy } from './tidyBadge.ts';
-import { SHOW_TYPES } from '../core/store.ts';
+import { runMerge } from './mergeAction.ts';
 
 /** Unity-like keyboard shortcuts. */
 export function bindShortcuts(vp: Viewport, toolbar: Toolbar, isBlocked?: () => boolean) {
@@ -58,6 +58,7 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar, isBlocked?: () => 
     };
     if (ctrl && key === 'a') { e.preventDefault(); store.selectAll(); return; }
     if (ctrl && key === 'd') { e.preventDefault(); store.duplicateBlocks(ids); return; }
+    if (ctrl && key === 'm') { e.preventDefault(); runMerge(ids, 'Press Ctrl+M again.'); return; }
     if (ctrl && key === 'g') {
       e.preventDefault();
       if (e.shiftKey) {
@@ -133,6 +134,7 @@ export function bindShortcuts(vp: Viewport, toolbar: Toolbar, isBlocked?: () => 
     else if (e.key === 'Escape') {
       if (vp.tools.cancelDrag()) return;
       if (store.tool === 'draw' || store.tool === 'place') store.setTool('move');
+      else if (store.multiSelect) store.setMultiSelect(false);
       else store.select(null);
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       if (ids.length) { e.preventDefault(); store.deleteBlocks(ids); }

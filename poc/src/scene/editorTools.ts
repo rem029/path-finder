@@ -313,14 +313,14 @@ export class EditorTools {
       if (store.mode !== 'edit') return true;
       if (store.tool === 'draw') return false;
       if (store.tool === 'place' && e && this.isOnTouchGhost(e)) return false;
-      if (e && !this.gizmo.axis && this.isOnDraggable(e)) return false;
+      if (e && !this.gizmo.axis && !store.multiSelect && this.isOnDraggable(e)) return false;
       return true;
     };
     cam.mousePan = (e) =>
       !(store.mode === 'edit' && store.tool === 'draw')
       && !this.gizmo.axis
       && !(store.mode === 'edit' && this.shift)
-      && !(e && !e.shiftKey && !e.ctrlKey && !e.metaKey && this.isOnDraggable(e));
+      && !(e && !e.shiftKey && !e.ctrlKey && !e.metaKey && !store.multiSelect && this.isOnDraggable(e));
     const keys = (e: KeyboardEvent) => { this.shift = e.shiftKey; this.alt = e.altKey; };
     window.addEventListener('keydown', keys);
     window.addEventListener('keyup', keys);
@@ -1422,7 +1422,7 @@ export class EditorTools {
       try { this.dom.setPointerCapture(e.pointerId); } catch { /* ignore */ }
       return;
     }
-    const dragBlock = !e.shiftKey && !e.ctrlKey && !e.metaKey ? this.draggableBlock() : null;
+    const dragBlock = !e.shiftKey && !e.ctrlKey && !e.metaKey && !store.multiSelect ? this.draggableBlock() : null;
     if (dragBlock) {
       if (this.pickDoorHandle(e)) {
         const floor = store.floor(dragBlock.floorId);
@@ -1805,8 +1805,13 @@ export class EditorTools {
       return;
     }
     if (store.tool === 'draw') return;
-    // Shift or Ctrl click adds or removes; a plain click on a grouped block walks down its group
-    // path like Figma (outermost first, then each inner group, then the block; Alt-click picks the block).
+    // Shift or Ctrl click (or "Select several" mode) adds or removes; a plain click on a grouped
+    // block walks down its group path like Figma (outermost first, then each inner group, then the
+    // block; Alt-click picks the block).
+    if (store.multiSelect) {
+      if (id) store.toggleSelect(id);
+      return;
+    }
     if (id && (e.shiftKey || e.ctrlKey || e.metaKey)) return store.toggleSelect(id);
     const b = id ? store.block(id) : null;
     const path = b?.groupId ? store.groupPath(b.groupId) : [];
