@@ -105,8 +105,59 @@ if (!(db.prepare('PRAGMA table_info(maps)').all() as { name: string }[]).some((c
 if (!(db.prepare('PRAGMA table_info(maps)').all() as { name: string }[]).some((c) => c.name === 'archived_at')) {
   db.exec('ALTER TABLE maps ADD COLUMN archived_at TEXT');
 }
+// User accounts (plan 09): users, their settings, sessions and one-time tokens.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE, -- always lower-cased and trimmed
+    name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    email_verified_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS user_settings (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    look TEXT NOT NULL DEFAULT 'dark',
+    labels TEXT NOT NULL DEFAULT 'floor',
+    hints INTEGER NOT NULL DEFAULT 1,
+    snap INTEGER NOT NULL DEFAULT 1,
+    rotate_snap INTEGER NOT NULL DEFAULT 1,
+    nudge INTEGER NOT NULL DEFAULT 1,
+    place_mode TEXT NOT NULL DEFAULT 'draw',
+    left_drag TEXT NOT NULL DEFAULT 'pan',
+    right_drag TEXT NOT NULL DEFAULT 'look',
+    units TEXT NOT NULL DEFAULT 'm',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY, -- sha256 hex of the cookie token
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+  CREATE TABLE IF NOT EXISTS password_resets (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS email_verifications (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT
+  );
+`);
+// Migration: map owners (plan 09). Filled in by the seed step later.
+if (!(db.prepare('PRAGMA table_info(maps)').all() as { name: string }[]).some((c) => c.name === 'owner_id')) {
+  db.exec('ALTER TABLE maps ADD COLUMN owner_id TEXT');
+}
 
-function tx<T>(fn: () => T): T {
+export { db };
+
+export function tx<T>(fn: () => T): T {
   db.exec('BEGIN');
   try {
     const out = fn();
@@ -118,11 +169,22 @@ function tx<T>(fn: () => T): T {
   }
 }
 
-export function listMaps(): MapSummary[] {
+export function listMaps(ownerId: string): MapSummary[] {
   purgeArchived();
   return db
-    .prepare('SELECT id, name, updated_at AS updatedAt, archived_at AS archivedAt FROM maps ORDER BY updated_at DESC')
-    .all() as unknown as MapSummary[];
+    .prepare(
+      'SELECT id, name, updated_at AS updatedAt, archived_at AS archivedAt FROM maps WHERE owner_id = ? ORDER BY updated_at DESC',
+    )
+    .all(ownerId) as unknown as MapSummary[];
+}
+
+export function mapOwner(id: string): string | null {
+  const row = db.prepare('SELECT owner_id FROM maps WHERE id = ?').get(id) as { owner_id: string | null } | undefined;
+  return row?.owner_id ?? null;
+}
+
+export function setMapOwner(id: string, ownerId: string): void {
+  db.prepare('UPDATE maps SET owner_id = ? WHERE id = ?').run(ownerId, id);
 }
 
 export function getMap(id: string): MapData | null {
@@ -244,15 +306,25 @@ export function saveMap(map: MapData): MapData {
   return getMap(map.id)!;
 }
 
-export function createMap(name: string): MapData {
+export function createMap(name: string, ownerId: string): MapData {
   const floorId = randomUUID();
-  return saveMap({
+  const map: MapData = {
     id: randomUUID(),
     name,
     settings: { ...DEFAULT_SETTINGS },
     floors: [{ id: floorId, name: 'Ground floor', level: 0, gridW: 40, gridH: 28, visible: true }],
     blocks: [],
+  };
+  tx(() => {
+    db.prepare('INSERT INTO maps (id, name, settings, doc, owner_id) VALUES (?, ?, ?, ?, ?)').run(
+      map.id,
+      map.name,
+      JSON.stringify(map.settings),
+      JSON.stringify(upgradeMap(map)),
+      ownerId,
+    );
   });
+  return getMap(map.id)!;
 }
 
 export function deleteMap(id: string): boolean {
@@ -278,12 +350,12 @@ export function purgeArchived(): number {
   });
 }
 
-/** Deletes every archived map now, using deleteMap so related rows cascade. */
-export function deleteArchived(): number {
+/** Deletes every archived map for one owner now, using deleteMap so related rows cascade. */
+export function deleteArchived(ownerId: string): number {
   return tx(() => {
     const ids = db
-      .prepare('SELECT id FROM maps WHERE archived_at IS NOT NULL')
-      .all() as { id: string }[];
+      .prepare('SELECT id FROM maps WHERE archived_at IS NOT NULL AND owner_id = ?')
+      .all(ownerId) as { id: string }[];
     return ids.filter((r) => deleteMap(r.id)).length;
   });
 }
@@ -291,8 +363,8 @@ export function deleteArchived(): number {
 // ── Publishing ─────────────────────────────────────────────
 /** Error with an HTTP status, for the API layer. */
 export class HttpError extends Error {
-  status: 400 | 404 | 409;
-  constructor(status: 400 | 404 | 409, message: string) {
+  status: 400 | 401 | 403 | 404 | 409 | 429;
+  constructor(status: 400 | 401 | 403 | 404 | 409 | 429, message: string) {
     super(message);
     this.status = status;
   }
@@ -365,7 +437,9 @@ export function getPublished(publishId: string): MapData | null {
 }
 
 purgeArchived();
-if (listMaps().length === 0) demoMaps().forEach((m) => saveMap(m));
+if ((db.prepare('SELECT COUNT(*) AS n FROM maps').get() as { n: number }).n === 0) {
+  demoMaps().forEach((m) => saveMap(m));
+}
 
 // ── Images ─────────────────────────────────────────────────
 export const MAX_IMAGE_BYTES = 600 * 1024;

@@ -310,6 +310,15 @@ export interface MapSummary {
   archivedAt: string | null;
 }
 
+/** A signed-in editor account (never includes password data). */
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  emailVerifiedAt: string | null;
+  createdAt: string;
+}
+
 export const TYPE_DEFAULTS: Record<BlockType, { color: string; height: number; label: string }> = {
   room: { color: '#6c8ebf', height: 1, label: 'Room' },
   walkway: { color: '#d9d4c7', height: 0.04, label: 'Walkway' },

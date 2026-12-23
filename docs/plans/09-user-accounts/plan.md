@@ -1,6 +1,6 @@
 # 09 · User accounts: sign in, forgot and reset password, settings per user, maps per user
 
-Status: Planned (2026-12-23), questions answered 2026-12-23. Not started.
+Status: Done (2026-12-23) on branch `plan-09-user-accounts`, see [result](result.md).
 
 ## Goal
 
@@ -137,7 +137,7 @@ already do for maps and blocks.
    is not in git.
 2. **Sign-up:** yes. A Create account page with "confirm password", and the email must be confirmed before
    signing in.
-3. **Seed passwords:** one simple password, `marytest@00`, for all three seed accounts. It meets the rule in
+3. **Seed passwords:** one simple password for all three seed accounts. It meets the rule in
    answer 5, and it sits in `poc/.env`, not in the seed code, because the repo is public and these accounts
    own every map.
 4. **Extra accounts:** as suggested.

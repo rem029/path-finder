@@ -42,7 +42,12 @@ part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host cont
 
 ## Security (this server is public)
 - The dev server listens on `0.0.0.0:3025` → https://c.app.rem029.com. Anything it serves is public.
-- The editor has no login yet: never put secrets, debug endpoints or admin-only data in it.
+- The editor needs a sign-in (plan 09). Every `/api/maps*` route goes through `requireUser`, and a map that
+  isn't yours answers 404 (`ownMap` in `server/api.ts`). New map routes must do both. Writes from a
+  foreign `Origin` get a 403. Still never put secrets or debug endpoints in the editor.
+- Accounts: the server stores only hashes (scrypt passwords, sha256 session and link tokens). Links in
+  emails use `APP_URL` from `.env`, never the Host header. Forgot and resend never reveal whether an
+  account exists.
 - Visitors only ever get the published snapshot (`/api/public/:publishId`), never the editable map or its id.
 - Every map that reaches the server goes through `server/validate.ts` (`parseMap`): coerce, clamp and drop
   unknown values. Links are http(s) only (`safeUrl`), images only our own (`isMediaSrc`), uploads are
@@ -63,7 +68,7 @@ part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host cont
   "Where to?" sheet), `toolbar.ts`, `palette.ts`, `shortcuts.ts`, `fields.ts` (bound form controls),
   `dom.ts` (`h()`, icons, toast). `style.css` holds every style.
 - `server/`: `api.ts` (routes), `db.ts` (tables and add-only migrations; extra block fields go in the JSON
-  `form` column via `formJson`), `validate.ts`, `seed.ts` + `*Seed.ts` (demo maps), `media.ts`, `prod.ts`.
+  `form` column via `formJson`), `validate.ts`, `seed.ts` + `*Seed.ts` (demo maps), `media.ts`, `prod.ts`, `auth.ts` + `guard.ts` + `authRoutes.ts` (accounts, sessions, `/api/auth/*`, `/api/me*`), `mail.ts`, `env.ts`, `accountSeed.ts`.
 - `src/main.ts`: `/v/<publishId>` (optionally `/v/<publishId>/<screen>`) opens the read-only visitor view;
   anything else opens the editor.
 
@@ -85,7 +90,12 @@ part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host cont
 - Demo media (logos, photos with credits) lives in `public/media/` with `manifest.json`
   (`"<map name>::<label>"` → files), not in git. Reuse existing licensed photos; keep their credits.
 - Browser checks: use the public URL. The editor keeps the open map in localStorage `wayfinder:map`;
-  put the user's value back after a test.
+  put the user's value back after a test, and sign out of any account you signed into (the session cookie).
+- Accounts for testing: the seed accounts `demo@`, `noor@` and `theo@wayfinder.test` have their passwords in
+  `poc/.env`. Claude must not type them into the public site; check signed-in flows through the API
+  (curl or `fetch` with the `wf_session` cookie), and leave the browser part to the user. Emails go
+  to Mailpit (its API takes the SMTP login from `.env`). Checks: `npm run check:auth`, `check:api`,
+  `check:seed` and `check:mail`.
 - Test new features on their own map, never on the user's maps: create one (`POST /api/maps`) and name it
   after what it tests, e.g. `Test · Plan 03 step 4: walls & elevators`. Keep it so the user can open it,
   and say its name in the reply.
@@ -100,5 +110,5 @@ part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host cont
 `/v/demo-copperleaf-studios` (plan 08: L, T, figure-8, ring and turned rooms, a walkway and a planter, all made with Merge; walled rooms with doors on the inner corner and at the foot of the T).
 
 ## Next
-Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (done) → 05 place and turn blocks (done) → 06 builder mode (done) → 07 layout tree (done) → 08 merge blocks (done) → 09 user accounts (planned) → 10 map MCP (planned, needs 09).
+Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (done) → 05 place and turn blocks (done) → 06 builder mode (done) → 07 layout tree (done) → 08 merge blocks (done) → 09 user accounts (done) → 10 map MCP (planned, needs 09).
 See `docs/plans/README.md` for the status of each.

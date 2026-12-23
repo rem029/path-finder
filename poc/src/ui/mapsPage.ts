@@ -1,4 +1,5 @@
 import { api } from '../core/api.ts';
+import { AccountMenu } from './accountMenu.ts';
 import { store } from '../core/store.ts';
 import type { MapSummary } from '../core/types.ts';
 import { h, icon, toast } from './dom.ts';
@@ -161,7 +162,7 @@ export class MapsPage {
           h('h1', { class: 'maps-page__title', text: 'Maps' }),
           this.backBtn,
         ),
-        this.newBtn,
+        h('div', { class: 'maps-page__head-right' }, this.newBtn, new AccountMenu().el),
       ),
       h('div', { class: 'maps-page__controls' },
         this.tabsEl,

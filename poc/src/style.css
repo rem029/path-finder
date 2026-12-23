@@ -2002,6 +2002,7 @@ body.is-visitor .show-map-chip {
   border-bottom: 1px solid var(--line);
 }
 .maps-page__head-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.maps-page__head-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 .maps-page__title { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -0.015em; }
 .maps-page__back-icon { transform: rotate(180deg); }
 
@@ -2115,4 +2116,82 @@ body.is-visitor .show-map-chip {
   .maps-page__tab { height: 38px; padding: 0 14px; }
   .map-card__menu { position: absolute; top: calc(100% + 2px); left: auto; right: 0; min-width: 150px; }
   .map-card__more { width: 34px; height: 34px; }
+}
+
+/* ── Accounts (plan 09) ─────────────────────────────────── */
+.auth-page {
+  position: fixed; inset: 0; z-index: 90;
+  display: flex; align-items: center; justify-content: center;
+  overflow-y: auto; overscroll-behavior: contain;
+  background: var(--bg-0); color: var(--text);
+  padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+
+.auth-card {
+  width: 100%; max-width: 380px; margin: auto;
+  padding: 24px;
+  background: var(--bg-1);
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius) + 4px);
+  box-shadow: 0 18px 48px var(--shadow);
+}
+
+.auth-brand { padding: 0; margin-bottom: 18px; font-size: 14px; }
+.auth-title { margin: 0 0 14px; font-size: 19px; font-weight: 650; letter-spacing: -0.015em; }
+.auth-msg { margin: 0 0 14px; font-size: 13px; line-height: 1.5; }
+.auth-form { display: flex; flex-direction: column; gap: 12px; }
+.auth-field { display: flex; flex-direction: column; gap: 5px; }
+.auth-label { font-size: 12px; font-weight: 500; color: var(--text-2); }
+.auth-input { width: 100%; height: 36px; padding: 0 10px; font-size: 14px; }
+.auth-rule { margin: 0; font-size: 11.5px; color: var(--text-3); line-height: 1.4; }
+.auth-live:empty { display: none; }
+.auth-callout { margin: 0; align-items: flex-start; }
+.auth-callout__body { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
+.auth-callout__extra { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.auth-resend-note { margin: 0; font-size: 12px; color: var(--text-2); }
+.auth-resend-note:empty { display: none; }
+.auth-submit { width: 100%; height: 38px; justify-content: center; font-weight: 600; }
+.auth-actions { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+
+.auth-links {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px;
+  margin-top: 16px; padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.auth-link { color: var(--accent-text); text-decoration: none; }
+.auth-link:hover { text-decoration: underline; }
+
+/* Toolbar account avatar button + popover */
+.account-btn {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 28px; height: 28px; padding: 0; border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-3); color: var(--text);
+  font-size: 11px; font-weight: 650; letter-spacing: 0.02em;
+}
+.account-btn:hover { background: var(--bg-4); }
+.account-btn[aria-expanded='true'] { border-color: var(--accent); color: var(--accent-text); }
+
+.menu--account { min-width: 210px; }
+.menu--account-edit {
+  width: 300px; padding: 0;
+  max-height: calc(100dvh - 64px); overflow-y: auto; overscroll-behavior: contain;
+}
+.account-head { padding: 8px 10px 6px; }
+.account-head__name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-head__email { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
+
+.account-form { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
+.account-form .input { width: 100%; height: 32px; padding: 0 8px; }
+.account-form__actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+
+@media (max-width: 760px) {
+  .auth-card { padding: 20px 18px; }
+  .auth-input { height: 40px; font-size: 15px; }
+  .auth-submit { height: 42px; font-size: 14px; }
+  .account-btn { width: 34px; height: 34px; font-size: 12px; }
+  .menu--account-edit { width: auto; max-height: calc(100dvh - 72px - env(safe-area-inset-top)); }
+  .account-form .input { height: 38px; font-size: 14px; }
 }
