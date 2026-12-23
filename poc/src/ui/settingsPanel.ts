@@ -172,7 +172,7 @@ export class SettingsPanel {
       'div',
       { class: 'settings__foot' },
       h('button', { class: 'btn btn--sm', type: 'button', text: 'Reset to defaults', onclick: () => this.reset() }),
-      h('p', { class: 'settings__foot-note', text: 'Saved in this browser.' }),
+      h('p', { class: 'settings__foot-note', text: 'Saved to your account.' }),
     );
 
     this.menu.replaceChildren(

@@ -8,6 +8,7 @@ import type { Viewport } from '../scene/viewport.ts';
 import { h, icon, toast } from './dom.ts';
 import { confirmButton } from './inspector.ts';
 import { panelToggle } from './layout.ts';
+import { AccountMenu } from './accountMenu.ts';
 import { SettingsPanel } from './settingsPanel.ts';
 
 /** Top bar: map picker, transform tools, Play, camera views, undo/redo and save status. */
@@ -36,6 +37,7 @@ export class Toolbar {
   private viewMenu!: HTMLElement;
   private publishMenu!: HTMLElement;
   private publishBtn!: HTMLButtonElement;
+  private accountMenu?: AccountMenu;
   private settingsPanel?: SettingsPanel;
   private publishInfo: PublishInfo | null = null;
   private publishError = '';
@@ -123,6 +125,7 @@ export class Toolbar {
       onclick: () => this.togglePublishMenu(),
     }, icon('globe'), h('span', { class: 'hide-sm', text: 'Publish' })) as HTMLButtonElement;
 
+    this.accountMenu = new AccountMenu();
     this.settingsPanel = new SettingsPanel(this.vp);
 
     this.el.replaceChildren(
@@ -142,6 +145,7 @@ export class Toolbar {
       h('div', { class: 'topbar__right' },
         h('div', { class: 'menu-anchor views-anchor' }, viewBtn, this.viewMenu),
         h('div', { class: 'menu-anchor' }, this.publishBtn, this.publishMenu),
+        this.accountMenu.el,
         this.settingsPanel.el,
         h('div', { class: 'btn-pair' }, this.undoBtn, this.redoBtn),
         this.status,

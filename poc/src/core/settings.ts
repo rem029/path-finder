@@ -1,6 +1,7 @@
 /**
- * Editor-only preferences saved in this browser (`localStorage` key `wayfinder:settings`).
- * Nothing here belongs to the map or goes to the server, and the visitor page never reads it.
+ * Editor-only preferences, saved with the user's account and cached locally in `localStorage`
+ * (`wayfinder:settings`) so the editor starts without waiting for the server.
+ * The visitor page never reads these settings, and this module stays safe to import on the server.
  */
 
 /** all: every visible floor · floor: the current floor only · off: only route, selection and "you are here". */
@@ -42,6 +43,40 @@ const OLD_PLACE_MODE = 'wayfinder:placeMode';
 
 let cache: EditorSettings | null = null;
 const listeners = new Set<(s: EditorSettings) => void>();
+let remoteSave: ((s: EditorSettings) => Promise<unknown>) | null = null;
+let remoteTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleRemoteSave(s: EditorSettings): void {
+  if (!remoteSave) return;
+  if (remoteTimer !== null) clearTimeout(remoteTimer);
+  const snapshot = { ...s };
+  remoteTimer = setTimeout(() => {
+    remoteTimer = null;
+    remoteSave?.(snapshot).catch(() => {
+      /* Ignore failed server saves; localStorage still holds the value. */
+    });
+  }, 400);
+}
+
+/**
+ * Syncs editor settings with the signed-in account once after boot.
+ * First sign in copies the browser's settings up; otherwise the account's settings replace the cache.
+ */
+export async function syncSettingsWithAccount(): Promise<void> {
+  const { api } = await import('./api.ts');
+  const { settings, saved } = await api.getMySettings();
+  const prev = load();
+  if (!saved) {
+    await api.saveMySettings(prev).catch(() => {});
+  } else {
+    const next = sanitize(settings);
+    const changed = (Object.keys(DEFAULT_EDITOR_SETTINGS) as (keyof EditorSettings)[]).some((k) => prev[k] !== next[k]);
+    cache = next;
+    save(next);
+    if (changed) notify(next);
+  }
+  remoteSave = (s) => api.saveMySettings(s);
+}
 
 function oneOf<T>(v: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.includes(v as T) ? (v as T) : fallback;
@@ -138,6 +173,7 @@ export function setSettings(patch: Partial<EditorSettings>): void {
   cache = next;
   save(next);
   notify(next);
+  scheduleRemoteSave(next);
 }
 
 export function onSettings(fn: (s: EditorSettings) => void): () => void {
@@ -151,7 +187,10 @@ export function resetSettings(): void {
   const changed = (Object.keys(DEFAULT_EDITOR_SETTINGS) as (keyof EditorSettings)[]).some((k) => prev[k] !== next[k]);
   cache = next;
   save(next);
-  if (changed) notify(next);
+  if (changed) {
+    notify(next);
+    scheduleRemoteSave(next);
+  }
 }
 
 export function formatDistance(metres: number): string {

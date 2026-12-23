@@ -1,6 +1,7 @@
 import './style.css';
 import { api } from './core/api.ts';
-import { getSettings, onSettings } from './core/settings.ts';
+import { setCurrentUser } from './core/session.ts';
+import { getSettings, onSettings, syncSettingsWithAccount } from './core/settings.ts';
 import { store } from './core/store.ts';
 import { Viewport } from './scene/viewport.ts';
 import { Hierarchy } from './ui/hierarchy.ts';
@@ -18,6 +19,7 @@ import { QuickBar } from './ui/quickBar.ts';
 import type { VisitorCamera } from './core/types.ts';
 import { applyTheme, themeOf } from './core/theme.ts';
 import { closeOverlays, restorePanels } from './ui/layout.ts';
+import { isAuthPath, renderAuthPage } from './ui/authPages.ts';
 import { applyEditorLook } from './ui/settingsPanel.ts';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -44,6 +46,10 @@ if (!store.readOnly) {
       viewport.cube.retheme();
     }
     document.body.classList.toggle('hide-hints', !s.hints);
+    if (store.snap !== s.snap) store.setSnap(s.snap);
+    if (store.rotateSnap !== s.rotateSnap) store.setRotateSnap(s.rotateSnap);
+    if (store.placeMode !== s.placeMode) store.setPlaceMode(s.placeMode);
+    if (viewport.mapView.labelMode !== s.labels) viewport.setLabelMode(s.labels);
   });
 }
 // Visitors get a bottom "Where to?" sheet over the scene; editors use the right panel.
@@ -129,7 +135,7 @@ if (!store.readOnly) {
 
 const mapsPage = store.readOnly ? null : new MapsPage(loadMap);
 const toolbar = new Toolbar($('topbar'), viewport, () => mapsPage?.open(), problemsBadge ? () => problemsBadge.open() : undefined);
-bindShortcuts(viewport, toolbar, () => !!mapsPage?.isOpen);
+bindShortcuts(viewport, toolbar, () => !!mapsPage?.isOpen || !!$('app').hidden);
 
 async function loadMap(id: string) {
   if (store.saveStatus !== 'saved') await store.save();
@@ -194,6 +200,21 @@ window.addEventListener('beforeunload', (e) => {
     if (publishId) {
       await loadVisitor(publishId);
     } else {
+      const { user } = await api.me();
+      const path = location.pathname.replace(/\/+$/, '') || '/';
+      const authPage = isAuthPath(path);
+      if (user && authPage && path !== '/verify' && path !== '/reset') {
+        location.assign('/');
+        return;
+      }
+      if (authPage || !user) {
+        $('app').hidden = true;
+        $('loading').remove();
+        renderAuthPage(authPage ? path : '/signin');
+        return;
+      }
+      setCurrentUser(user);
+      await syncSettingsWithAccount().catch(() => {});
       const maps = (await api.listMaps()).filter((m) => !m.archivedAt);
       const wanted = new URLSearchParams(location.search).get('map') ?? localStorage.getItem('wayfinder:map');
       const id = maps.find((m) => m.id === wanted)?.id ?? maps[0]?.id ?? (await api.createMap('Untitled map')).id;

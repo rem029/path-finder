@@ -8,16 +8,22 @@
     "build": "tsc --noEmit && vite build",
     "start": "node server/prod.ts",
     "typecheck": "tsc --noEmit",
-    "check:tree": "node scripts/checkTree.ts"
+    "check:tree": "node scripts/checkTree.ts",
+    "check:auth": "node scripts/checkAuth.ts",
+    "check:mail": "node scripts/checkMail.ts",
+    "check:api": "node scripts/checkApi.ts",
+    "check:seed": "node scripts/checkSeed.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",
     "hono": "^5.0.3",
+    "nodemailer": "^11.1.0",
     "polygon-clipping": "^0.15.7",
     "three": "^0.187.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/nodemailer": "^8.0.2",
     "@types/three": "^0.187.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.4"
