@@ -100,5 +100,5 @@ part of the repo (not only `poc/`). Read `docs/plans/README.md` first. Host cont
 `/v/demo-copperleaf-studios` (plan 08: L, T, figure-8, ring and turned rooms, a walkway and a planter, all made with Merge; walled rooms with doors on the inner corner and at the foot of the T).
 
 ## Next
-Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (done) → 05 place and turn blocks (done) → 06 builder mode (done) → 07 layout tree (done) → 08 merge blocks (done).
+Plan order: 01 groups (done) → 02 details (done) → 04 build helpers (done) → 03 multiple buildings (done) → 05 place and turn blocks (done) → 06 builder mode (done) → 07 layout tree (done) → 08 merge blocks (done) → 09 user accounts (planned) → 10 map MCP (planned, needs 09).
 See `docs/plans/README.md` for the status of each.
